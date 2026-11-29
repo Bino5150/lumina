@@ -326,6 +326,9 @@ def format_anthropic_error(status_code, raw_body: str, fallback: str) -> str:
 class AnthropicBackend(BaseLLMBackend):
     """Native Claude backend — x-api-key auth, /v1/messages endpoint."""
 
+    # PULSE-TRANSPORT-COST-GUARD-01 -- one chat() may re-POST once after an exact
+    # temperature rejection; the dispatch ledger reserves for that extra request.
+    MAX_INTERNAL_EXTRA_DISPATCHES = 1
     name = "anthropic"
     display_name = "Anthropic (Claude)"
     default_url = API_BASE  # not user-editable; kept for UI consistency with other backends

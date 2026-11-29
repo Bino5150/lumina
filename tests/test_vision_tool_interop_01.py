@@ -210,7 +210,7 @@ def test_openai_keeps_tools_on_a_vision_turn_at_the_wire_level(monkeypatch):
     backend._model = "gpt-5.6-luna"
     captured = {}
 
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "a description"})
 
@@ -238,7 +238,7 @@ def test_openai_keeps_tools_with_multiple_images_at_the_wire_level(monkeypatch):
     backend._model = "gpt-5.6-luna"
     captured = {}
 
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "two descriptions"})
 
@@ -267,7 +267,7 @@ def test_openai_unverified_model_still_drops_tools_on_vision_turn(monkeypatch):
     backend._model = "gpt-4o"
     captured = {}
 
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "a description"})
 
@@ -297,7 +297,7 @@ def test_unsupported_backend_still_drops_tools_on_vision_turn(monkeypatch):
     backend._model = "local-vision-model"
 
     captured = {}
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "a description"})
     monkeypatch.setattr(requests, "post", _fake_post)
@@ -314,7 +314,7 @@ def test_capable_backend_keeps_tools_on_a_current_turn_image(monkeypatch):
 
     backend = _openrouter_backend(vision_tool_models=["z-ai/glm-5.3-flash"])
     captured = {}
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "a description"})
     monkeypatch.setattr(requests, "post", _fake_post)
@@ -331,7 +331,7 @@ def test_capable_backend_keeps_tools_with_multiple_current_turn_images(monkeypat
 
     backend = _openrouter_backend(vision_tool_models=["z-ai/glm-5.3-flash"])
     captured = {}
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "two descriptions"})
     monkeypatch.setattr(requests, "post", _fake_post)
@@ -355,7 +355,7 @@ def test_capable_backend_keeps_tools_on_a_historical_image_text_only_turn(monkey
 
     backend = _openrouter_backend(vision_tool_models=["z-ai/glm-5.3-flash"])
     captured = {}
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "42"})
     monkeypatch.setattr(requests, "post", _fake_post)
@@ -400,7 +400,7 @@ def test_incapable_model_on_openrouter_still_drops_tools(monkeypatch):
         return _ModelsResp()
     monkeypatch.setattr(requests, "get", _fake_get)
     captured = {}
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "a description"})
     monkeypatch.setattr(requests, "post", _fake_post)
@@ -423,7 +423,7 @@ def test_text_only_turn_never_affected_either_way(monkeypatch):
     backend.headers = {"Content-Type": "application/json", "Authorization": "Bearer lm-studio"}
     backend._model = "local-model"
     captured = {}
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured["payload"] = json
         return _FakeResp({"content": "42"})
     monkeypatch.setattr(requests, "post", _fake_post)
@@ -445,7 +445,7 @@ def test_vision_never_expands_the_offered_tool_set(monkeypatch):
 
     backend = _openrouter_backend(vision_tool_models=["z-ai/glm-5.3-flash"])
     captured = []
-    def _fake_post(url, headers=None, json=None, timeout=None):
+    def _fake_post(url, headers=None, json=None, timeout=None, allow_redirects=True):
         captured.append(json)
         return _FakeResp({"content": "ok"})
     monkeypatch.setattr(requests, "post", _fake_post)

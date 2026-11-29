@@ -22,6 +22,7 @@ from core import progress_breaker
 from core import suspension as suspension_core
 from core import suspension_runtime
 from core import turn_recovery
+from core import dispatch_ledger
 from core.backend_identity import (
     LaneFuelViolation,
     OperationKind,
@@ -1205,6 +1206,19 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
                 on_response_token(err)
             return None, err
     _llm = getattr(agent, "llm", None)
+    # PULSE-TRANSPORT-COST-GUARD-01 -- the reservation is admitted (one
+    # committed transaction) after every other local gate, and marked sent
+    # immediately before the transport call. A refusal sends nothing.
+    pulse_admission, pulse_refusal = dispatch_ledger.admit_dispatch(
+        _llm, operation_kind=OperationKind.FOREGROUND_CHAT.value, phase=phase,
+        messages=chat_kwargs.get("messages"), tools=chat_kwargs.get("tools"),
+        max_tokens=chat_kwargs.get("max_tokens") or config.RESPONSE_RESERVE_TOKENS)
+    if pulse_refusal is None and not dispatch_ledger.mark_sent(pulse_admission):
+        pulse_refusal = dispatch_ledger.Refusal(dispatch_ledger.R_UNAVAILABLE)
+    if pulse_refusal is not None:
+        release_suspension_lease()
+        return None, _pulse_refusal_error(agent, pulse_refusal, tools_used_this_turn,
+                                          turn_id=turn_id, chat_id=chat_id)
     _configured_model = getattr(_llm, "configured_model", None)
     _fr_machine(
         agent, "provider.dispatch", turn_id=turn_id, chat_id=chat_id,
@@ -1213,11 +1227,24 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
         fields={**dispatch_fields, **_provider_routing_fields(_llm),
                 **_identity_fields(agent, OperationKind.FOREGROUND_CHAT)},
     )
+    pulse_settled = False
     try:
         response = agent.llm.chat(**chat_kwargs)
+        pulse_settled = True
+        _pulse_finish(agent, pulse_admission, dispatch_ledger.SETTLED_COMPLETE,
+                      usage=_response_usage(agent, response), turn_id=turn_id, chat_id=chat_id)
         _record_provider_response(agent, response, chat_kwargs, phase, turn_id=turn_id, chat_id=chat_id)
         return response, None
     except Exception as e:
+        if not pulse_settled:
+            pulse_settled = True
+            if _cancel_requested(cancel_event) or isinstance(e, emergency_stop.EmergencyStopError):
+                dispatch_ledger.finish(pulse_admission, dispatch_ledger.CANCELLED_UNKNOWN,
+                                       exception_type=type(e).__name__, urgent=True)
+            else:
+                outcome, http_status = dispatch_ledger.classify_exception(e)
+                _pulse_finish(agent, pulse_admission, outcome, http_status=http_status,
+                              exception_type=type(e).__name__, turn_id=turn_id, chat_id=chat_id)
         if _cancel_requested(cancel_event):
             raise TurnCancelled()
         provider = getattr(agent.llm, "display_name", None) or getattr(agent.llm, "name", "the provider")
@@ -1297,7 +1324,51 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
             on_response_token(err)
         return None, err
     finally:
+        if not pulse_settled:
+            # A non-Exception exit (KeyboardInterrupt, SystemExit, ...) while
+            # the request was in flight: urgent, never waits on the ledger.
+            dispatch_ledger.finish(pulse_admission, dispatch_ledger.CANCELLED_UNKNOWN, urgent=True)
         release_suspension_lease()
+
+
+def _response_usage(agent, response):
+    """Provider-reported usage of one response, or None. Never raises."""
+    try:
+        extractor = getattr(getattr(agent, "llm", None), "extract_response_telemetry", None)
+        telemetry = extractor(response) if callable(extractor) else None
+        usage = telemetry.get("usage") if isinstance(telemetry, dict) else None
+        return usage if isinstance(usage, dict) else None
+    except Exception:
+        return None
+
+
+def _pulse_finish(agent, admission, outcome, *, usage=None, http_status=None, exception_type=None,
+                  turn_id=None, chat_id=None) -> None:
+    """Settle one dispatch and record a breaker that just opened."""
+    info = dispatch_ledger.finish(admission, outcome, usage=usage, http_status=http_status,
+                                  exception_type=exception_type)
+    if info and info.get("breaker_opened"):
+        _fr_machine(agent, "ledger.breaker_opened", turn_id=turn_id, chat_id=chat_id,
+                    severity="warning", fields={"backend_lane": admission.request.lane})
+
+
+def _pulse_refusal_error(agent, refusal, tools_used_this_turn, *, turn_id=None, chat_id=None) -> str:
+    """PULSE-TRANSPORT-COST-GUARD-01 -- the visible, recorded refusal for a
+    dispatch the ledger did not admit. Nothing was sent; no other backend is
+    tried."""
+    _fr_machine(agent, "ledger.refused", turn_id=turn_id, chat_id=chat_id, severity="warning",
+                fields={"reason": refusal.reason,
+                        **_identity_fields(agent, OperationKind.FOREGROUND_CHAT)})
+    text = f"Pulse cost guard: {refusal.text}."
+    if tools_used_this_turn:
+        just_ran = ", ".join(f"`{n}`" for n in sorted(tools_used_this_turn))
+        err = f"[Lumina error: Tool {just_ran} completed, but the next request was refused. {text}]"
+    else:
+        err = f"[Lumina error: {text}]"
+    on_response_token = getattr(agent, "on_response_token", None)
+    if callable(on_response_token):
+        on_response_token(err)
+    return err
 
 
 def _note_provider_interruption(agent, exc, *, phase: str, stage: str, err: str,
@@ -3146,6 +3217,14 @@ class LuminaAgent:
             # inside _chat_impl()'s own cooperative-cancel checks) never
             # double-records the same cancellation under two different reasons.
             cancel_already_recorded = False
+            # PULSE-TRANSPORT-COST-GUARD-01 -- every dispatch of this turn is
+            # attributed to its mission (the chat) and root turn (shared by a
+            # native recovery continuation). A typed continue is a new root in
+            # the SAME mission, so it can never reset the mission's exposure.
+            pulse_attribution = dispatch_ledger.begin_attribution(
+                chat_id=chat_id, channel_id=getattr(self, "channel_id", None),
+                root_turn_id=(recovery.record.root_turn_id if recovery is not None else turn_id),
+                turn_id=turn_id)
             try:
                 try:
                     with emergency_stop.execution_scope(
@@ -3222,6 +3301,7 @@ class LuminaAgent:
                         clear_tool_turn_state()
                 end_chrome_navigation_turn(chrome_navigation_token)
                 chrome_mission.end_turn(chrome_mission_token)
+                dispatch_ledger.end_attribution(pulse_attribution)
                 if turn_cancellation is not None:
                     turn_cancellation._set(None)
 
@@ -4423,6 +4503,9 @@ class LuminaAgent:
         """
         full_response = []
         release_stream_lease = None
+        pulse_admission = None
+        pulse_settled = False
+        pulse_usage = None
         completed_terminal = False
         terminal_fields = {}
         in_think = False
@@ -4512,6 +4595,18 @@ class LuminaAgent:
             # and the lease above is released in finally).
             stream_max_tokens = _budgeted_max_tokens(
                 self, messages, None, config.RESPONSE_RESERVE_TOKENS)
+            # PULSE-TRANSPORT-COST-GUARD-01 -- chokepoint B: admitted after
+            # every other local gate, marked sent right before the stream
+            # opens, settled on every exit (see the finally below). This also
+            # gives API-lane final streams a dispatch record.
+            pulse_admission, pulse_refusal = dispatch_ledger.admit_dispatch(
+                getattr(self, "llm", None), operation_kind=OperationKind.FOREGROUND_CHAT.value,
+                phase="final_stream", messages=messages, tools=None, max_tokens=stream_max_tokens)
+            if pulse_refusal is None and not dispatch_ledger.mark_sent(pulse_admission):
+                pulse_admission = None
+                pulse_refusal = dispatch_ledger.Refusal(dispatch_ledger.R_UNAVAILABLE)
+            if pulse_refusal is not None:
+                return _pulse_refusal_error(self, pulse_refusal, (), turn_id=turn_id)
             final_request_dispatch_at = time.monotonic()
             stream = iter(self.llm.chat_stream(
                 messages=messages,
@@ -4562,6 +4657,8 @@ class LuminaAgent:
                             for key in ("http_status", "provider_request_id")
                             if key in chunk.fields
                         }
+                    if isinstance(chunk.fields.get("usage"), dict):
+                        pulse_usage = chunk.fields["usage"]
                     _accumulate_provider_telemetry(
                         self, chunk.fields, turn_telemetry, "final",
                     )
@@ -4645,8 +4742,21 @@ class LuminaAgent:
             # still None) -- nothing to measure.
             if final_stream_started_at is not None:
                 final_stream_ended_at = time.monotonic()
+            if pulse_admission is not None:
+                pulse_settled = True
+                _pulse_finish(self, pulse_admission, dispatch_ledger.SETTLED_COMPLETE,
+                              usage=pulse_usage, turn_id=turn_id)
 
         except (ConnectionError, TimeoutError, RuntimeError, ValueError) as e:
+            if pulse_admission is not None and not pulse_settled:
+                pulse_settled = True
+                if _cancel_requested(cancel_event):
+                    dispatch_ledger.finish(pulse_admission, dispatch_ledger.CANCELLED_UNKNOWN,
+                                           exception_type=type(e).__name__, urgent=True)
+                else:
+                    outcome, http_status = dispatch_ledger.classify_exception(e)
+                    _pulse_finish(self, pulse_admission, outcome, http_status=http_status,
+                                  exception_type=type(e).__name__, turn_id=turn_id)
             if require_terminal_completion:
                 state = getattr(e, "stream_completion_state", "none")
                 error_fields = {
@@ -4674,6 +4784,11 @@ class LuminaAgent:
             self.on_response_token(err)
             return err
         finally:
+            if pulse_admission is not None and not pulse_settled:
+                # Cancellation, E-stop or any other exit while the stream was
+                # in flight: urgent, never waits on the ledger; a failed write
+                # leaves the SENT row as the durable unresolved reservation.
+                dispatch_ledger.finish(pulse_admission, dispatch_ledger.CANCELLED_UNKNOWN, urgent=True)
             if release_stream_lease is not None:
                 release_stream_lease()
 

@@ -294,6 +294,44 @@ refuses if those settings, or anything else it must check, cannot be read.
 After a restart there is nothing to continue. In all of these cases send a
 new message to carry on.
 
+A continuation is also an ordinary paid request to the [Pulse cost
+guard](security.md#pulse-cost-guard): if the connection failed three times
+in a row, that provider's breaker is open and the continuation is refused
+until you reset it.
+
+## Pulse cost guard refused a request
+
+A message starting `Pulse cost guard:` means nothing was sent to the provider,
+and no other provider was tried. `/pulse` (desktop, or your Telegram owner
+chat) shows token exposure, open breakers and unknown outcomes.
+
+- **Conversation allowance reached.** This conversation used its token
+  allowance. `/pulse renew` grants one more allotment, as many times as you
+  want, and each renewal is recorded. Earlier usage stays counted. Typing
+  "continue" never renews it.
+- **Provider's 24-hour allowance reached.** Wait for older usage to roll off,
+  or raise `pulse_lane_*` in `prefs.json` ([Settings](settings.md#pulse-cost-guard-limits)).
+  Renewing a conversation does not touch this.
+- **Circuit breaker open.** Three requests in a row to that provider failed in
+  transport (TLS error, reset, timeout). `/pulse reset <lane>` closes it once
+  you think the connection is healthy. Nothing is resent, and the failed
+  requests stay counted as unknown.
+- **Dispatch ledger unavailable.** Lumina cannot record paid requests, so it
+  refuses them. A model running on this computer (LM Studio, Ollama, llama.cpp
+  or vLLM at a loopback address) still works. The ledger is
+  `DATA_DIR/ledger/dispatch_ledger.db`. If it is damaged it is left in place,
+  never deleted or recreated automatically.
+- **Restored data folder.** After a restore, paid requests wait for you to
+  either merge the ledger from your previous data folder with
+  `/pulse restore reconcile <path to its ledger/dispatch_ledger.db>`, or
+  state that there is none with `/pulse restore acknowledge`. The second is
+  your statement, recorded as such; it is not proof.
+
+**Unknown outcomes.** A request whose connection failed, or that was stopped
+mid-way, may still have reached the provider and been charged. Lumina counts
+it at its full reservation, permanently. If your provider's usage page shows
+it was not charged, `/pulse resolve <receipt> uncharged` records that.
+
 ## Something doesn't match this manual
 
 This manual is written directly from the current release's source, not

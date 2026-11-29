@@ -220,6 +220,27 @@ _DESTINATION_LOCAL_PREFS = frozenset({
 })
 
 
+# PULSE S1 token limits and breaker threshold (PULSE-TRANSPORT-COST-GUARD-01).
+# Kept exactly as the owner set them, so a stricter limit survives a restore;
+# checked before the secret-name rule ("tokens" here is a size, not a
+# credential). A value the runtime would refuse (core/dispatch_ledger.py
+# limits_from_config fails closed on it) is left out and counted, never a
+# reason to refuse the backup: the recovered copy then uses the defaults.
+_PULSE_LIMIT_PREFS = frozenset({
+    "pulse_mission_uncached_tokens", "pulse_mission_total_input_tokens",
+    "pulse_lane_uncached_tokens_24h", "pulse_lane_total_input_tokens_24h",
+})
+_PULSE_BREAKER_PREF = "pulse_breaker_transport_failures"
+
+
+def _pulse_pref_ok(key, value):
+    if value is None:
+        return True
+    if type(value) is not int:  # bool is not int here
+        return key != _PULSE_BREAKER_PREF and value == "unlimited"
+    return value >= (1 if key == _PULSE_BREAKER_PREF else 0)
+
+
 _CODE_SHAPE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 
 
@@ -759,6 +780,8 @@ def _pref_disposition(key, value):
         if value and _url_carries_secret(value):
             return "security"
         return "keep" if not value or _endpoint_ok(value) else "unclassified"
+    if key in _PULSE_LIMIT_PREFS or key == _PULSE_BREAKER_PREF:
+        return "keep" if _pulse_pref_ok(key, value) else "unclassified"
     if key in _TEXT_PREFS:
         valid = type(value) is str or value is None
     elif key in _BOOL_PREFS:

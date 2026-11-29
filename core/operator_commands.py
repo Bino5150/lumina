@@ -29,7 +29,7 @@ def command_help() -> str:
     return (
         "Available operator commands: /status · /btw <question> · /compact · "
         "/stop · /stop all · /context · /context status · /context reforge "
-        "(/context rebuild is an alias) · /suspension"
+        "(/context rebuild is an alias) · /suspension · /pulse (cost guard; also over Telegram)"
     )
 
 

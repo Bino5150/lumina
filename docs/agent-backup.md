@@ -51,6 +51,7 @@ block the export; they cannot turn into a partial-success fallback.
 | Knowledge Pack installation marker | Required v2 control member wraps validated `knowledge_packs_installed.json` records. Missing source is encoded as `missing_unknown` with `records: null`, never first-run proof or a fabricated installation. Future Restore must reconcile it before bootstrap to avoid resurrecting deliberately deleted entries. Malformed or unsafe present markers block export. |
 | C1 suspension store, soul identity, evidence, incidents, epochs, replay state | Unavailable and explicitly omitted. Enforcement compatibility is unproven. No identity is manufactured, store initialized, epoch reset, or restriction removed. An initialized store, including an active suspension, permits historical export through the C1-owned exclusion interface. Protected paths and observed inodes are refused by every collector without opening their contents. Absence remains unknown. |
 | Optional operator identity trailers and baseline metadata | Captured if safely present; neither is credentials or authority. Absent baseline evidence leaves provenance unknown. |
+| Pulse dispatch ledger | `ledger/dispatch_ledger.db`, archived as `state/databases/pulse_dispatch.db` with the same SQLite snapshot and verified as a Pulse ledger. Optional: archives made before it existed still verify. After a restore, the restored copy refuses paid provider requests until the owner merges the newer ledger from the previous data folder (`/pulse restore reconcile`), which adds missing receipts and never discards or double-counts one, or states that none exists (`/pulse restore acknowledge`, recorded as the owner's statement, not proof). **Compatibility:** an archive that contains it can be restored only by a Lumina version that knows it; older versions reject the archive rather than drop the spending record. |
 | Credentials/auth sessions, idempotency ledger, worktrees, caches and live execution | Excluded. The ledger would be regenerated empty by a separately approved future recovery engine. |
 
 Restrictions archived as historical content cannot authorize runtime action. A
@@ -109,7 +110,10 @@ their types. Missing marker data remains unknown. These bounds are deliberate
 compatibility limits: an out-of-policy marker blocks export rather than silently
 discarding records. Unknown preference keys are still omitted and counted; a
 future custody policy is needed before exporting them, because they may hold
-credentials or machine authority.
+credentials or machine authority. The Pulse token limits and breaker threshold
+(`pulse_*`) are ordinary settings and are kept exactly as set, so a stricter
+limit survives a restore; a value Lumina would refuse at startup is left out
+and counted, and the recovered copy then uses the shipped defaults.
 
 The mandatory `historical_claims` policy distinguishes builder observations made
 during capture from archive-declared historical claims and independently

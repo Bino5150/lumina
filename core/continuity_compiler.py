@@ -826,10 +826,14 @@ def compile_continuity_checkpoint(chat_id: int, backend, ephemeral_history: list
             return fail_checkpoint(checkpoint.id, chat_id, reason="cancelled_before_utility_call")
         _raise_if_cooperative_cancel(checkpoint, chat_id, cancel_event, REASON_CANCELLED_BEFORE_UTILITY_CALL)
 
-        raw = backend.complete_utility_content_only(
-            prompt=bundle.rendered_prompt, prefill="",
-            max_tokens=COMPILER_MAX_OUTPUT_TOKENS, temperature=COMPILER_TEMPERATURE,
-        )
+        # PULSE-TRANSPORT-COST-GUARD-01 -- the compile's provider requests
+        # count toward this chat's mission in the dispatch ledger.
+        from core import dispatch_ledger
+        with dispatch_ledger.attribution(chat_id=chat_id):
+            raw = backend.complete_utility_content_only(
+                prompt=bundle.rendered_prompt, prefill="",
+                max_tokens=COMPILER_MAX_OUTPUT_TOKENS, temperature=COMPILER_TEMPERATURE,
+            )
 
         if expected_epoch is not None and not emergency_stop.execution_permitted(expected_epoch):
             return fail_checkpoint(checkpoint.id, chat_id, reason="cancelled_after_utility_call")
@@ -837,6 +841,14 @@ def compile_continuity_checkpoint(chat_id: int, backend, ephemeral_history: list
 
         if raw is None:
             last_failure_reason = "utility_call_returned_none"
+            # PULSE-TRANSPORT-COST-GUARD-01 (G7) -- never automatically re-send
+            # after a transport failure (the provider may have received and
+            # billed it) or after the cost guard refused the request. Only an
+            # ordinary bad/empty result keeps the bounded retry.
+            failure_class = getattr(backend, "last_utility_failure_class", None)
+            if failure_class in ("transport", "refused"):
+                last_failure_reason = f"utility_{failure_class}_no_retry"
+                break
             _raise_if_cooperative_cancel(checkpoint, chat_id, cancel_event, REASON_CANCELLED_BEFORE_RETRY)
             continue
 

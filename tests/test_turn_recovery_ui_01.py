@@ -453,7 +453,14 @@ def test_no_progress_ledger_and_work_rounds_are_carried(monkeypatch):
     assert len(fake.llm.requests) == before             # no WORK round left: straight to final
 
 
-def test_three_attempts_at_most_each_linked_to_the_root(fr):
+def test_three_attempts_at_most_each_linked_to_the_root(fr, monkeypatch):
+    # PULSE-TRANSPORT-COST-GUARD-01: this test pins recovery's OWN attempt cap.
+    # Four consecutive transport failures on one lane would otherwise open the
+    # Pulse breaker (default 3) before continuation 3. The breaker's
+    # three-consecutive-transport-failure behavior is pinned at dispatch level in
+    # tests/test_pulse_cost_guard_agent.py. Raised here, never disabled.
+    import config as _config
+    monkeypatch.setattr(_config, "PULSE_BREAKER_TRANSPORT_FAILURES", 100, raising=False)
     fake, _ = _agent(_LLM([TLS]))
     _turn(fake)
     root = fake._turn_recovery.current(CHAT).root_turn_id

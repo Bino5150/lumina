@@ -54,7 +54,7 @@ __all__ = [
     "release_record_bytes", "acknowledgement_sha256", "release_acknowledgement_sha256",
     "NO_TRACE", "RELEASED", "RECOVERED_UNRELEASED", "TRACE_INVALID", "TRACE_MISSING",
     "EVIDENCE_UNREADABLE", "OVER_CAP", "ROOT_UNKNOWN", "ROOT_MISMATCH", "GATE_ERROR",
-    "SingleTrace", "single_trace", "is_restored_root",
+    "SingleTrace", "single_trace", "is_restored_root", "restore_marker_ids",
 ]
 
 DATA_DIR_ENV = "LUMINA_DATA_DIR"
@@ -522,6 +522,25 @@ def single_trace(data_root):
         return None
     return SingleTrace(key[0], key[1], c["archives"][key], at,
                        f"{MEMORY_DIRNAME}/{EVIDENCE_DIRNAME}/{where[0]}/{TRACE_NAME}")
+
+
+def restore_marker_ids(data_root) -> tuple:
+    """The restore ids named by this root's second restore markers, sorted.
+    Same rules as the gate: listed and lstat'ed only, no receipt is opened.
+    Never raises. Anything the gate would refuse (an unreadable, linked,
+    non-private or unrecognised entry, or an over-cap listing) adds the
+    pseudo-id ``"unreadable"`` so a caller can fail closed (PULSE S1 D5)."""
+    c = {"markers": set(), "refusals": set()}
+    try:
+        _scan_markers(os.fspath(data_root), c)
+    except _Refuse:
+        c["refusals"].add(EVIDENCE_UNREADABLE)
+    except Exception:  # fail closed
+        c["refusals"].add(GATE_ERROR)
+    ids = sorted(c["markers"])
+    if c["refusals"]:
+        ids.append("unreadable")
+    return tuple(ids)
 
 
 def is_restored_root(data_root) -> bool:

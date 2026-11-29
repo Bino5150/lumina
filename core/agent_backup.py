@@ -1579,6 +1579,18 @@ _CANONICAL_MEMBER_POLICY = {
         "portable": "PORTABLE",
         "restore_policy": "overwrite_atomic",
     },
+    # PULSE-TRANSPORT-COST-GUARD-01 -- the dispatch ledger (financial
+    # state). Optional: present once the ledger exists; archives made before
+    # it still verify. Captured with the same serialize() snapshot as the
+    # other databases; restore places it and the ledger then refuses paid
+    # dispatch until the owner reconciles or acknowledges the restore.
+    "state.databases.pulse_dispatch_db": {
+        "archive_path": "state/databases/pulse_dispatch.db",
+        "required": False, "state_class": "REQUIRED_AGENT_STATE",
+        "content_kind": "sqlite_database",
+        "portable": "PORTABLE",
+        "restore_policy": "overwrite_atomic",
+    },
     "state.preferences.prefs_json": {
         "archive_path": "state/preferences/prefs.json",
         "required": True, "state_class": "REQUIRED_AGENT_STATE",
@@ -1904,6 +1916,15 @@ _LUMINA_DB_REQUIRED_TABLES = {
     "chat_messages": {"id", "chat_id", "role", "content", "metadata", "created_at"},
     "memories": {"id", "label", "content", "created_at"},
     "skills": {"id", "name", "description", "path", "created_at", "updated_at"},
+}
+# PULSE-TRANSPORT-COST-GUARD-01 -- tables core/dispatch_ledger.py creates
+# on its first open (schema version 1); the meta row kind is checked too.
+_PULSE_DISPATCH_LEDGER_REQUIRED_TABLES = {
+    "meta": {"key", "value"},
+    "dispatch": {"receipt_id", "incarnation", "state", "lane", "expo_u", "expo_t"},
+    "breaker": {"lane", "consecutive", "open"},
+    "event": {"event_uid", "kind"},
+    "restore_disposition": {"restore_id", "disposition"},
 }
 _FLIGHT_RECORDER_DB_REQUIRED_TABLES = {
     "events": {
@@ -3729,6 +3750,34 @@ def _collect_database_members(data_dir: str, staging_root: str, canonical_data_r
         "restore_policy": "overwrite_atomic",
         "database_metadata": db_meta,
     })
+    # PULSE-TRANSPORT-COST-GUARD-01 -- the dispatch ledger, when it exists.
+    # Not to be confused with memory/ledger.db (never staged, below).
+    dispatch_ledger_db = os.path.join(data_dir, "ledger", "dispatch_ledger.db")
+    if os.path.exists(dispatch_ledger_db):
+        ok, reason, existence_failure, identity = _verify_sqlite_source_identity(
+            dispatch_ledger_db, canonical_data_root, forbidden_identities)
+        if not ok:
+            raise AgentBackupError(
+                f"dispatch ledger database failed its trust-boundary check ({reason}): "
+                f"{dispatch_ledger_db}")
+        staged = os.path.join(staging_root, "state", "databases", "pulse_dispatch.db")
+        data = _snapshot_sqlite(dispatch_ledger_db, staged, canonical_data_root, credentials_identity,
+                                identity, budget=budget,
+                                **({"_forbidden_identities": forbidden_identities}
+                                   if hasattr(forbidden_identities, "reject_sqlite_sources") else {}))
+        _require_immediate_sqlite_validity(data, "pulse_dispatch_ledger", dispatch_ledger_db)
+        members.append({
+            "logical_id": "state.databases.pulse_dispatch_db",
+            "state_class": "REQUIRED_AGENT_STATE",
+            "content_kind": "sqlite_database",
+            "archive_path": "state/databases/pulse_dispatch.db",
+            "staged_path": staged,
+            "data": data,
+            "required": False,
+            "portable": "PORTABLE",
+            "restore_policy": "overwrite_atomic",
+            "database_metadata": _sqlite_metadata_from_bytes(data),
+        })
     # ledger.db: never staged, never snapshotted, never referenced here.
 
     return members
@@ -5747,6 +5796,7 @@ def _verify_role_schema(conn: sqlite3.Connection, required_tables: dict) -> tupl
 _SQLITE_ROLE_BY_LOGICAL_ID = {
     "state.databases.lumina_db": "lumina_db",
     "state.telemetry.flight_recorder_db": "flight_recorder_db",
+    "state.databases.pulse_dispatch_db": "pulse_dispatch_ledger",
 }
 
 
@@ -5802,6 +5852,18 @@ def _verify_sqlite_payload(data: bytes, role: str | None = None) -> tuple[bool, 
                         f"archived bytes do not match Flight Recorder's schema "
                         f"({reason}) -- a healthy SQLite file that isn't actually "
                         f"flight_recorder.db is still an invalid Agent Backup"
+                    )
+            elif role == "pulse_dispatch_ledger":
+                ok, reason = _verify_role_schema(conn, _PULSE_DISPATCH_LEDGER_REQUIRED_TABLES)
+                if ok:
+                    kind = conn.execute("SELECT value FROM meta WHERE key='kind'").fetchone()
+                    ok = kind is not None and kind[0] == "pulse_dispatch_ledger"
+                    reason = "" if ok else "meta kind is not pulse_dispatch_ledger"
+                if not ok:
+                    return False, (
+                        f"archived bytes do not match the Pulse dispatch ledger's schema "
+                        f"({reason}) -- a healthy SQLite file that isn't actually "
+                        f"dispatch_ledger.db is still an invalid Agent Backup"
                     )
         except sqlite3.Error as e:
             return False, f"archived SQLite payload failed quick_check: {e}"

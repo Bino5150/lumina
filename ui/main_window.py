@@ -57,7 +57,7 @@ from core.operator_commands import (
 )
 from core.operator_ingress import (
     RELAYED_COMMAND_REFUSAL, IngressKind, local_runtime_action, local_text_submission,
-    may_dispatch_operator_command, telegram_relayed_text,
+    may_control_pulse, may_dispatch_operator_command, telegram_relayed_text,
 )
 from core.personas import list_personas, load_persona
 from core import persistence
@@ -1903,6 +1903,23 @@ class LuminaWindow(QMainWindow):
         elif command.name == "suspension":
             self._open_suspension_dialog()
 
+    # ── PULSE-TRANSPORT-COST-GUARD-01: owner /pulse administration ─────────
+    def _command_pulse(self, argument: str, *, ingress):
+        """Owner administration of the dispatch ledger, from the desktop or
+        authenticated owner Telegram (may_control_pulse). Every action is
+        recorded with the envelope's kind and event id. None of them erases
+        history, turns an unknown into zero, bypasses a limit or replays a
+        request."""
+        from core import pulse_admin
+        mission_key = (f"chat:{self._current_chat_id}"
+                       if getattr(self, "_current_chat_id", None) is not None else None)
+        reply = pulse_admin.run(argument, ingress_kind=ingress.kind.value,
+                                ingress_event_id=ingress.event_id, mission_key=mission_key)
+        self.chat_widget.add_operator_message(reply)
+        if (ingress.kind is IngressKind.TELEGRAM_RELAYED_TEXT
+                and self._telegram_active_dispatch is not None):
+            self._complete_telegram_origin(reply)
+
     # ── AGENT-RUNAWAY-SUSPEND-01: runaway-suspension receipts and controls ──
 
     def _open_suspension_dialog(self):
@@ -2759,6 +2776,12 @@ class LuminaWindow(QMainWindow):
 
         command = parse_operator_command(text)
         if command is not None:
+            # PULSE-TRANSPORT-COST-GUARD-01 -- /pulse alone may also come from
+            # authenticated owner Telegram text; it never reaches
+            # _dispatch_operator_command below, whose closed set stays local.
+            if command.name == "pulse" and may_control_pulse(ingress):
+                self._command_pulse(command.argument, ingress=ingress)
+                return
             # OPERATOR-INGRESS-PROVENANCE-01 -- authority comes from where the
             # text entered (ingress), never from the text itself. A caller
             # with no envelope fails closed.

@@ -8,7 +8,8 @@ import time
 import requests
 from typing import Optional, Generator
 from .base import (BaseLLMBackend, BackendStreamTelemetry, ModelDiscoveryOutcome,
-                    ModelDiscoveryResult, ToolChoiceMode)
+                    ModelDiscoveryResult, ToolChoiceMode, provider_http_error,
+                    local_post_options, refuse_local_redirect)
 from core.redaction import redact_secret_shapes
 import config
 
@@ -526,7 +527,9 @@ class LMStudioBackend(BaseLLMBackend):
                 join_endpoint(base_url, "chat/completions"),
                 headers=self.headers, json=payload,
                 timeout=config.TOOL_CALL_TIMEOUT,
+                **local_post_options(self),
             )
+            refuse_local_redirect(self, resp)
             resp.raise_for_status()
             return resp.json()
         except requests.exceptions.ConnectionError as e:
@@ -558,7 +561,9 @@ class LMStudioBackend(BaseLLMBackend):
                 # exception, which stays preserved as __context__.
                 raise RuntimeError(format_provider_error(self.display_name, None, "", str(e)))
             print(f"[HTTP ERROR BODY] {resp.text[:500]}", flush=True)
-            raise RuntimeError(format_provider_error(self.display_name, resp.status_code, resp.text, str(e)))
+            raise provider_http_error(
+                format_provider_error(self.display_name, resp.status_code, resp.text, str(e)),
+                resp.status_code)
 
     def _chat_with_stream_telemetry(self, payload: dict) -> dict:
         """PROMOTED-CANDIDATE-STREAMING-01 -- consume one genuine
@@ -662,7 +667,9 @@ class LMStudioBackend(BaseLLMBackend):
                 headers=self.headers, json=streamed_payload,
                 timeout=config.TOOL_CALL_TIMEOUT,
                 stream=True,
+                **local_post_options(self),
             )
+            refuse_local_redirect(self, resp)
             resp.raise_for_status()
         except requests.exceptions.ConnectionError as e:
             raise ConnectionError(
@@ -678,7 +685,9 @@ class LMStudioBackend(BaseLLMBackend):
             if resp is None:
                 raise RuntimeError(format_provider_error(self.display_name, None, "", str(e)))
             print(f"[HTTP ERROR BODY] {resp.text[:500]}", flush=True)
-            raise RuntimeError(format_provider_error(self.display_name, resp.status_code, resp.text, str(e)))
+            raise provider_http_error(
+                format_provider_error(self.display_name, resp.status_code, resp.text, str(e)),
+                resp.status_code)
 
         role = "assistant"
         content_parts = []
@@ -889,7 +898,9 @@ class LMStudioBackend(BaseLLMBackend):
                 headers=self.headers, json=payload,
                 timeout=config.TOOL_CALL_TIMEOUT,
                 stream=True,
+                **local_post_options(self),
             )
+            refuse_local_redirect(self, resp)
             resp.raise_for_status()
         except requests.exceptions.ConnectionError as e:
             # MB-35 -- see chat()'s identical branch above for why this
@@ -909,7 +920,9 @@ class LMStudioBackend(BaseLLMBackend):
                 # See chat(): HTTPError from the transport call itself must
                 # never dereference an unbound response.
                 raise RuntimeError(format_provider_error(self.display_name, None, "", str(e)))
-            raise RuntimeError(format_provider_error(self.display_name, resp.status_code, resp.text, str(e)))
+            raise provider_http_error(
+                format_provider_error(self.display_name, resp.status_code, resp.text, str(e)),
+                resp.status_code)
 
         buffer = ""
         in_think = False

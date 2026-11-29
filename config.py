@@ -170,6 +170,18 @@ TOOL_RESULT_MAX_CHARS = _backend_ctx.get("tool_result_max_chars", _ctx_default["
 # choices, not something that varies by which model is answering.
 TOOL_BUDGET_TOKENS      = _p.get("tool_budget_tokens", 13500)
 RESPONSE_RESERVE_TOKENS = _p.get("response_reserve_tokens", 4096)
+# PULSE-TRANSPORT-COST-GUARD-01 -- token exposure limits enforced by the
+# dispatch ledger (core/dispatch_ledger.py) before any potentially billable
+# provider request. TOKEN accounting, not a dollar ceiling. U = uncached input
+# + output; T = total input incl. cached. "Mission" = one conversation
+# (cumulative; the owner can renew with /pulse renew); "lane" = one provider
+# lane over a rolling 24 hours. A missing setting uses the default below; only
+# the literal string "unlimited" disables a limit (reported by /pulse status).
+PULSE_MISSION_UNCACHED_TOKENS      = _p.get("pulse_mission_uncached_tokens", 60_000_000)
+PULSE_MISSION_TOTAL_INPUT_TOKENS   = _p.get("pulse_mission_total_input_tokens", 400_000_000)
+PULSE_LANE_UNCACHED_TOKENS_24H     = _p.get("pulse_lane_uncached_tokens_24h", 40_000_000)
+PULSE_LANE_TOTAL_INPUT_TOKENS_24H  = _p.get("pulse_lane_total_input_tokens_24h", 250_000_000)
+PULSE_BREAKER_TRANSPORT_FAILURES   = _p.get("pulse_breaker_transport_failures", 3)
 MAX_TOOL_ITERATIONS     = _p.get("max_tool_iterations", 20)
 # GATLING-TRIGGER-GUARD-01 -- tool EXECUTION budgets, separate from
 # MAX_TOOL_ITERATIONS above (which counts WORK rounds -- model responses --

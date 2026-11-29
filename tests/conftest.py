@@ -190,6 +190,20 @@ def _per_test_idempotency_ledger(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _per_test_dispatch_ledger(tmp_path, monkeypatch):
+    """PULSE-TRANSPORT-COST-GUARD-01: every test gets its own dispatch ledger
+    (created lazily on first dispatch), under a folder of its own so a test
+    that builds restore_history/ in tmp_path never reads as a restored root
+    to the ledger. A test that sets LEDGER_PATH itself still wins."""
+    from core import dispatch_ledger
+    dispatch_ledger.reset_for_tests()
+    monkeypatch.setattr(dispatch_ledger, "LEDGER_PATH",
+                        str(tmp_path / "pulse-ledger-root" / "ledger" / "dispatch_ledger.db"))
+    yield
+    dispatch_ledger.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _drain_qt_events_after_each_test(_retained_qapplication):
     """CODING-08R.1C: process any events left queued by the test that just
     ran, before the next one starts.

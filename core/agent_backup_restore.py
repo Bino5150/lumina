@@ -309,6 +309,10 @@ def _placement(archive_path, restore_id):
         "memory/lumina.db": ("data", "memory/lumina.db", "primary_database"),
         "state/telemetry/flight_recorder.db": ("data", "telemetry/flight_recorder.db", "sqlite"),
         "telemetry/flight_recorder.db": ("data", "telemetry/flight_recorder.db", "sqlite"),
+        # PULSE-TRANSPORT-COST-GUARD-01 -- placed like the other databases; on
+        # first open in the restored root the ledger refuses paid dispatch
+        # until the owner reconciles or acknowledges this restore.
+        "state/databases/pulse_dispatch.db": ("data", "ledger/dispatch_ledger.db", "sqlite"),
         "state/preferences/prefs.json": ("data", "memory/prefs.json", "preferences"),
         "memory/prefs.json": ("data", "memory/prefs.json", "preferences"),
         abx.MARKER_PATH: ("data", "knowledge_packs_installed.json", "marker_v2"),

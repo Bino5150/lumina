@@ -19,6 +19,43 @@ from core.backend_identity import (
 from .reasoning import ReasoningCapabilities, NO_REASONING_CONTROL
 
 
+class PulseRefused(RuntimeError):
+    """PULSE-TRANSPORT-COST-GUARD-01 -- the dispatch ledger did not admit a
+    utility request. Nothing was sent; no other backend is tried."""
+
+
+def local_post_options(backend) -> dict:
+    """PULSE-TRANSPORT-COST-GUARD-01 -- inference POSTs of a local-compute
+    backend never follow redirects: the dispatch ledger exempts a local lane
+    only when its endpoint is on this machine, so a redirect elsewhere must
+    fail visibly instead of being silently exempt. Other lanes: unchanged."""
+    try:
+        cost = identity_of_backend(backend).cost_class
+    except Exception:
+        return {}
+    return {"allow_redirects": False} if getattr(cost, "value", cost) == "local_compute" else {}
+
+
+def refuse_local_redirect(backend, resp) -> None:
+    """Raise for a redirect a local-compute POST did not follow."""
+    status = getattr(resp, "status_code", None)
+    if (isinstance(status, int) and 300 <= status < 400
+            and local_post_options(backend).get("allow_redirects") is False):
+        raise provider_http_error(
+            f"{getattr(backend, 'display_name', 'local server')} redirected the request "
+            f"(HTTP {status}); a local endpoint's redirect is never followed.", status)
+
+
+def provider_http_error(message: str, status_code) -> RuntimeError:
+    """The RuntimeError a backend raises for a RECEIVED HTTP error response,
+    carrying ``http_status`` so the dispatch ledger can apply rejection
+    semantics. Same type and message as before; only the attribute is new."""
+    error = RuntimeError(message)
+    error.http_status = (status_code if isinstance(status_code, int)
+                         and not isinstance(status_code, bool) else None)
+    return error
+
+
 class ModelDiscoveryOutcome(str, Enum):
     """Truthful result of one live provider/server enumeration attempt."""
 
@@ -791,9 +828,46 @@ class BaseLLMBackend(ABC):
         messages = [{"role": "user", "content": prompt}]
         if prefill:
             messages.append({"role": "assistant", "content": prefill})
-        response = self.chat(messages=messages, tools=None,
-                              temperature=temperature, max_tokens=max_tokens,
-                              disable_thinking=True)
+        # PULSE-TRANSPORT-COST-GUARD-01 -- chokepoint C. Admitted and marked
+        # sent before self.chat(); settled on every exit. A refusal raises
+        # PulseRefused, which the public wrappers below log and turn into
+        # None like any other utility failure. last_utility_failure_class
+        # lets a retrying caller (the continuity compiler) tell a transport
+        # failure or a refusal from an ordinary bad result.
+        from core import dispatch_ledger
+        self.last_utility_failure_class = None
+        admission, refusal = dispatch_ledger.admit_dispatch(
+            self, operation_kind=getattr(operation, "value", str(operation)), phase="utility",
+            messages=messages, tools=None, max_tokens=max_tokens)
+        if refusal is None and not dispatch_ledger.mark_sent(admission):
+            refusal = dispatch_ledger.Refusal(dispatch_ledger.R_UNAVAILABLE)
+        if refusal is not None:
+            self.last_utility_failure_class = "refused"
+            raise PulseRefused(refusal.text)
+        settled = False
+        try:
+            response = self.chat(messages=messages, tools=None,
+                                  temperature=temperature, max_tokens=max_tokens,
+                                  disable_thinking=True)
+            settled = True
+            try:
+                usage = (self.extract_response_telemetry(response) or {}).get("usage")
+            except Exception:
+                usage = None
+            dispatch_ledger.finish(admission, dispatch_ledger.SETTLED_COMPLETE,
+                                   usage=usage if isinstance(usage, dict) else None)
+        except Exception as exc:
+            if not settled:
+                settled = True
+                outcome, http_status = dispatch_ledger.classify_exception(exc)
+                self.last_utility_failure_class = (
+                    "transport" if outcome == dispatch_ledger.TRANSPORT_UNKNOWN else "error")
+                dispatch_ledger.finish(admission, outcome, http_status=http_status,
+                                       exception_type=type(exc).__name__)
+            raise
+        finally:
+            if not settled:
+                dispatch_ledger.finish(admission, dispatch_ledger.CANCELLED_UNKNOWN, urgent=True)
         return self.extract_message(response)
 
     @staticmethod
@@ -834,6 +908,8 @@ class BaseLLMBackend(ABC):
         """
         if isinstance(exc, LaneOperationUnavailable):
             reason = "lane_unavailable"
+        elif isinstance(exc, PulseRefused):
+            reason = "pulse_refused"
         elif isinstance(exc, TimeoutError):
             reason = "timeout"
         elif isinstance(exc, ConnectionError):

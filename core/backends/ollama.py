@@ -9,7 +9,8 @@ defaults and no api_key requirement.
 import json
 import requests
 from typing import Optional, Generator
-from .base import BaseLLMBackend, ModelDiscoveryResult, ToolChoiceMode
+from .base import (BaseLLMBackend, ModelDiscoveryResult, ToolChoiceMode, local_post_options,
+                   refuse_local_redirect)
 from .lmstudio import discover_openai_compatible_models, extract_openai_compatible_reasoning
 import config
 
@@ -104,7 +105,9 @@ class OllamaBackend(BaseLLMBackend):
                 f"{self.base_url}/chat/completions",
                 headers=self.headers, json=payload,
                 timeout=config.TOOL_CALL_TIMEOUT,
+                **local_post_options(self),
             )
+            refuse_local_redirect(self, resp)
             resp.raise_for_status()
             return resp.json()
         except requests.exceptions.ConnectionError:
@@ -153,7 +156,9 @@ class OllamaBackend(BaseLLMBackend):
                 headers=self.headers, json=payload,
                 timeout=config.TOOL_CALL_TIMEOUT,
                 stream=True,
+                **local_post_options(self),
             )
+            refuse_local_redirect(self, resp)
             resp.raise_for_status()
         except requests.exceptions.ConnectionError:
             raise ConnectionError(f"Ollama not reachable at {self.base_url}.")

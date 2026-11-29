@@ -101,6 +101,28 @@ budget covers that. It does not use your **response reserve**
 the reserve never changes it. If the caps are set below the allowance, no Wire
 turn will start; the Lumina console logs `holding events: budget`.
 
+## Pulse cost guard limits
+
+Before any request to a paid provider, Lumina reserves a conservative token
+amount for it and refuses it if a limit would be passed (see
+[Pulse cost guard](security.md#pulse-cost-guard)). This is **token exposure,
+not a dollar ceiling**: Lumina does not model provider prices yet. **U** is
+uncached input plus output; **T** is all input, cached included. The limits
+have no Settings fields. Change them in `prefs.json` (restart to apply):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `pulse_mission_uncached_tokens` | 60000000 | U per conversation, cumulative (renew with `/pulse renew`) |
+| `pulse_mission_total_input_tokens` | 400000000 | T per conversation, cumulative |
+| `pulse_lane_uncached_tokens_24h` | 40000000 | U per provider lane, rolling 24 hours |
+| `pulse_lane_total_input_tokens_24h` | 250000000 | T per provider lane, rolling 24 hours |
+| `pulse_breaker_transport_failures` | 3 | Consecutive transport failures on one lane that open its breaker |
+
+A missing key uses the default. Only the exact value `"unlimited"` turns a
+limit off, and `/pulse status` shows it. Any other invalid value refuses
+paid requests until it is fixed. Your existing per-request context and
+response limits are unchanged.
+
 ## Backend Abstraction
 
 Lumina's LLM layer is fully abstracted behind one shared interface —

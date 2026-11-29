@@ -42,7 +42,8 @@ from test_c1s2_recover_from_archive import _pin_session, _use  # noqa: F401
 REPO = Path(__file__).resolve().parent.parent
 
 KNOWN = (ex._TEXT_PREFS | ex._BOOL_PREFS | ex._NUMBER_PREFS | ex._ENDPOINT_PREFS
-         | set(ex._STRUCTURED_PREFS) | ex._DROP_PREFS | ex._DESTINATION_LOCAL_PREFS)
+         | set(ex._STRUCTURED_PREFS) | ex._DROP_PREFS | ex._DESTINATION_LOCAL_PREFS
+         | ex._PULSE_LIMIT_PREFS | {ex._PULSE_BREAKER_PREF})
 DRILL_KEYS = {"avatar_path", "user_avatar_path", "tts_host", "voicebox_host", "voicebox_profile",
               "multimodal_routes", "multimodal_disabled_providers"}
 

@@ -112,6 +112,21 @@ def may_control_suspension(ingress) -> bool:
                                  IngressKind.LOCAL_TEXT_SUBMISSION))
 
 
+def may_control_pulse(ingress) -> bool:
+    """PULSE-TRANSPORT-COST-GUARD-01 -- the one narrow exception to "operator
+    commands are desktop-only": the owner's /pulse administration (breaker
+    reset, mission renew, unknown-outcome resolution, restore disposition)
+    is accepted from a genuine minted envelope of the desktop chat input OR
+    of authenticated owner Telegram text (which exists only for the owner
+    chat while Telegram remote access is on). It is routed only for a text
+    that parses as /pulse; every other relayed command-shaped text is still
+    refused, and this never reaches the general operator-command dispatch."""
+    return (type(ingress) is OperatorIngress
+            and ingress._mint is _MINT
+            and ingress.kind in (IngressKind.LOCAL_TEXT_SUBMISSION,
+                                 IngressKind.TELEGRAM_RELAYED_TEXT))
+
+
 #: The one action name that may release the Wire seat to a restored copy.
 WIRE_SEAT_RELEASE_ACTION = "wire_seat_release"
 

@@ -117,6 +117,9 @@ _CAPTURED_FILES = {
     "telemetry/flight_recorder.db": ("state.telemetry.flight_recorder_db",
                                      "state/telemetry/flight_recorder.db"),
     "memory/prefs.json": ("state.preferences.prefs_json", "state/preferences/prefs.json"),
+    # PULSE-TRANSPORT-COST-GUARD-01 -- the dispatch ledger (financial state),
+    # NOT memory/ledger.db (the regenerated idempotency cache below).
+    "ledger/dispatch_ledger.db": ("state.databases.pulse_dispatch_db", "state/databases/pulse_dispatch.db"),
     "memory/tool_audit.log": ("state.audit.tool_audit_log", "state/audit/tool_audit.log"),
     "memory/pending_actions.json": ("state.audit.pending_actions.json",
                                     "state/audit/pending_actions.json"),
@@ -147,7 +150,8 @@ _DECLARED_SUBTREE_REASONS = {
     "D1": "owner decision D1: machine-local Chrome Companion pairing; re-pair after recovery",
     "D4": "owner decision D4: forensic quarantine, preserved in place until the owner decides",
 }
-_CONTAINERS = frozenset({"memory", "telemetry", "custom_tools", "projects", "artifacts", "skills"})
+_CONTAINERS = frozenset({"memory", "telemetry", "custom_tools", "projects", "artifacts", "skills",
+                         "ledger"})
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
@@ -232,7 +236,7 @@ def _classify_file(rel: str) -> tuple:
         reason = ("export collector (reviewed-key allowlist; other keys omitted)"
                   if rel == "memory/prefs.json" else "export collector")
         return CAPTURED, reason, logical, archive
-    for db in ("memory/lumina.db", "telemetry/flight_recorder.db"):
+    for db in ("memory/lumina.db", "telemetry/flight_recorder.db", "ledger/dispatch_ledger.db"):
         if rel in (db + s for s in _SIDECARS):
             return CAPTURED, f"folded into the {db} SQLite snapshot", None, None
     if rel == "memory/ledger.db" or rel in ("memory/ledger.db" + s for s in _SIDECARS):

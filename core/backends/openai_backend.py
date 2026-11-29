@@ -58,6 +58,7 @@ from .lmstudio import (
     _iter_lines_safe,
 )
 from .base import (
+    provider_http_error,
     BackendStreamTelemetry,
     ModelDiscoveryOutcome,
     ModelDiscoveryResult,
@@ -436,6 +437,9 @@ def _normalize_responses_body(body: dict, telemetry: Optional[dict] = None) -> d
 
 class OpenAIBackend(LMStudioBackend):
 
+    # PULSE-TRANSPORT-COST-GUARD-01 -- one chat() may re-POST once after an exact
+    # temperature rejection; the dispatch ledger reserves for that extra request.
+    MAX_INTERNAL_EXTRA_DISPATCHES = 1
     name = "openai"
     display_name = "OpenAI"
     default_url = "https://api.openai.com/v1"
@@ -661,7 +665,9 @@ class OpenAIBackend(LMStudioBackend):
             if resp is None:
                 raise RuntimeError(format_provider_error(self.display_name, None, "", str(e)))
             print(f"[HTTP ERROR BODY] {resp.text[:500]}", flush=True)
-            raise RuntimeError(format_provider_error(self.display_name, resp.status_code, resp.text, str(e)))
+            raise provider_http_error(
+                format_provider_error(self.display_name, resp.status_code, resp.text, str(e)),
+                resp.status_code)
 
     def _chat_with_stream_telemetry(self, payload: dict) -> dict:
         """Collect one native stream and return the unchanged normalized body.
@@ -685,7 +691,9 @@ class OpenAIBackend(LMStudioBackend):
         except requests.exceptions.HTTPError as e:
             if resp is None:
                 raise RuntimeError(format_provider_error(self.display_name, None, "", str(e)))
-            raise RuntimeError(format_provider_error(self.display_name, resp.status_code, resp.text, str(e)))
+            raise provider_http_error(
+                format_provider_error(self.display_name, resp.status_code, resp.text, str(e)),
+                resp.status_code)
 
         for line in _iter_lines_safe(resp):
             if not line:
@@ -752,7 +760,9 @@ class OpenAIBackend(LMStudioBackend):
         except requests.exceptions.HTTPError as e:
             if resp is None:
                 raise RuntimeError(format_provider_error(self.display_name, None, "", str(e)))
-            raise RuntimeError(format_provider_error(self.display_name, resp.status_code, resp.text, str(e)))
+            raise provider_http_error(
+                format_provider_error(self.display_name, resp.status_code, resp.text, str(e)),
+                resp.status_code)
 
         # Live-verified 2026-09-05 event vocabulary for a tool-free stream:
         # response.created -> response.in_progress -> response.output_item.

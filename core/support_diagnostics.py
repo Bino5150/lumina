@@ -69,6 +69,7 @@ context.inventory.snapshot context.rebuild.compile_finished
 context.rebuild.compile_started context.rebuild.finished context.rebuild.rejected
 context.rebuild.requested context.reconstruction.rejected
 context.reconstruction.requested context.reconstruction.swapped
+ledger.breaker_opened ledger.refused
 provider.dispatch provider.dispatch_failed provider.dispatch_refused
 provider.pin_mismatch provider.response provider.stream_terminal
 runtime.shutdown runtime.startup suspension.refused suspension.trip_unavailable
@@ -107,7 +108,12 @@ ENUM_FIELDS = {
                          "backend_or_model_changed", "emergency_stop_latched",
                          "emergency_stop_rearmed_since", "suspension_refused",
                          "tool_or_project_scope_changed",
-                         "authority_widened_since_interruption", "authority_state_unreadable")),
+                         "authority_widened_since_interruption", "authority_state_unreadable",
+                         # PULSE-TRANSPORT-COST-GUARD-01: dispatch-ledger refusal codes
+                         "ledger_unavailable", "restored_pending_reconcile", "breaker_open",
+                         "mission_uncached_limit", "mission_total_input_limit",
+                         "lane_uncached_limit", "lane_total_input_limit",
+                         "limit_configuration_invalid")),
     "tool_tier": frozenset(("read_only", "write_local", "execute", "outbound_action", "self_modifying")),
     "state": frozenset(("listening", "stopped", "ready", "not_published", "rejected", "disconnected", "start_failed")),
     "stream_completion_state": frozenset(("completed", "incomplete", "failed", "cancelled")),

@@ -163,6 +163,52 @@ if remote access was turned off, the emergency stop was used, or remote
 access was turned off and on again meanwhile, it never runs. Only one Lumina
 on a computer listens to a bot at a time.
 
+## Pulse cost guard
+
+Every request to a provider that might charge for it is first written to the
+**dispatch ledger** (`DATA_DIR/ledger/dispatch_ledger.db`), then sent, then
+settled. Before sending, Lumina reserves a conservative token amount: the
+estimated input, treated as uncached, plus the request's output allowance. It
+refuses the request if that would pass the conversation's or the provider
+lane's limit ([Settings](settings.md#pulse-cost-guard-limits)). A refused
+request is not sent, and no other provider is tried.
+
+This is **token accounting, not a spending ceiling in dollars**. Lumina does
+not know provider prices yet.
+
+- **Unknown is never zero.** A request whose connection failed, timed out or
+  was stopped may have been received and charged. It keeps its full
+  reservation, permanently, unless you resolve it with `/pulse resolve`. A
+  request the provider answered with 400, 401, 402, 403 or 429 is counted as
+  zero, which follows those providers' documented rejection behavior; it is not
+  a billing receipt. Any other error keeps the input side counted.
+- **Breaker.** Three transport failures in a row on one provider lane open
+  its breaker. It stays open until you reset it. A reset never resends
+  anything, never clears an unknown outcome and never bypasses a limit.
+- **No automatic resend.** Lumina never retries a provider request on its own
+  after a transport failure. A continuity compile (`/context reforge`) stops
+  after one, rather than retrying.
+- **Who can administer it.** `/pulse` works from the desktop chat and from
+  your own authenticated Telegram owner chat while remote access is on. It is
+  the only operator command Telegram can reach. Each reset, renewal,
+  resolution or restore decision is recorded with where it came from.
+- **Local models.** A request is treated as free only when the backend runs
+  models on your computer (LM Studio, Ollama, llama.cpp, vLLM) **and** its
+  address is this machine (loopback). These requests never follow a
+  redirect. Any other endpoint, including one on your local network, is
+  counted.
+- **Fails closed.** If the ledger cannot be opened or written, or a limit in
+  `prefs.json` is invalid, paid requests are refused.
+- **Emergency stop comes first.** The ledger never delays a stop or a cancel.
+  If it cannot record the outcome at that moment, the request stays recorded
+  as sent and counted.
+- **Backups and restores.** The ledger is part of an Agent Backup. A restored
+  copy refuses paid requests until you merge the ledger from the folder you
+  restored from, or state that none exists ([Agent Backup](agent-backup.md)).
+
+The dispatch ledger is a different file from `memory/ledger.db`, the
+idempotency cache that is rebuilt empty and never backed up.
+
 ## Continuing an interrupted turn
 
 The desktop's **Continue interrupted turn** button (see
