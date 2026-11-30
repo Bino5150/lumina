@@ -49,10 +49,10 @@ def source(tmp_path, monkeypatch):
     db = data / "memory/lumina.db"
     from core import skills
     from tools import palace
-    monkeypatch.setattr(config, "DB_PATH", str(db))
-    skills.init_skills_db(str(db))
-    palace.init_palace_db()
-    monkeypatch.undo()
+    with monkeypatch.context() as source_config:
+        source_config.setattr(config, "DB_PATH", str(db))
+        skills.init_skills_db(str(db))
+        palace.init_palace_db()
     (base / "skills/official-thing.md").write_bytes(OFFICIAL_TEXT)
     with contextlib.closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("INSERT INTO chats (id, name, created_at, updated_at) VALUES (166, 'Prime', 't', 't')")
@@ -400,7 +400,11 @@ def test_archived_triggers_and_views_cannot_survive_or_repromote_a_skill(source,
     _plan, receipt = restore(archive, data_dir, install)
     db = data_dir / "memory/lumina.db"
     assert dict(rows(db, "SELECT name, origin FROM skills"))["Duck"] == "user"
-    assert set(_schema(db)) == shipped                          # shipped FTS sync kept, nothing else
+    # S1-A staged parity preparation also installs the existing shipped chat
+    # sync pair. No archived executable body is allowed back through that repair.
+    expected = shipped | {"chat_messages_ai", "chat_messages_ad"}
+    assert set(_schema(db)) == expected
+    assert all(sql == ar._SHIPPED_TRIGGERS[name] for name, sql in _schema(db).items())
     assert receipt["rebind"]["primary_database"]["untrusted_schema_dropped"] == len(archived) - len(shipped)
     checks = ar.verify_restored_root(data_dir, receipt)["checks"]
     assert checks["sqlite_schema_vetted"] and checks["skill_authority_fenced"]
@@ -1515,6 +1519,155 @@ def test_a_search_table_other_than_the_shipped_one_is_refused(variant, source, t
     assert not data_dir.exists()
 
 
+@pytest.mark.parametrize("variant", ["historical", "mixed", "missing_insert_trigger"])
+def test_existing_chat_index_is_repaired_only_in_staged_restore(variant, source, target, tmp_path):
+    from core import chat_search_index as ci
+    expected = []
+
+    def mutate(conn):
+        for name in ci.TRIGGERS:
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+        conn.execute("DROP TABLE IF EXISTS chat_messages_fts")
+        conn.execute(ci.FTS_SQL)  # historical source rows deliberately have no postings
+        for statement in ci.TRIGGERS.values():
+            conn.execute(statement)
+        if variant == "missing_insert_trigger":
+            conn.execute("DROP TRIGGER chat_messages_ai")
+        if variant != "historical":
+            conn.execute("INSERT INTO chat_messages(chat_id,role,content,created_at) "
+                         "VALUES(166,'assistant','hello recent synthetic conjecture','u')")
+        expected.extend(conn.execute("SELECT id,role,content,created_at FROM chat_messages ORDER BY id").fetchall())
+
+    data_dir, install = target
+    _plan, receipt = restore(_hand_built(source, tmp_path, "chat-" + variant, mutate), data_dir, install)
+    assert ar.verify_restored_root(data_dir, receipt)["passed"] is True
+    with contextlib.closing(sqlite3.connect(data_dir / "memory/lumina.db")) as conn:
+        before = conn.execute("SELECT id,role,content,created_at FROM chat_messages ORDER BY id").fetchall()
+        assert before == expected
+        conn.execute("INSERT INTO chat_messages_fts(chat_messages_fts,rank) VALUES('integrity-check',1)")
+        conn.rollback()
+        assert conn.execute("SELECT id,role,content,created_at FROM chat_messages ORDER BY id").fetchall() == before
+        assert conn.execute("SELECT count(*) FROM chat_messages_fts_docsize").fetchone()[0] == len(before)
+
+
+def test_chat_parity_replay_rolls_back_its_own_repair(source, tmp_path):
+    from core import chat_search_index as ci
+    staged = tmp_path / "synthetic-replay.db"
+    with contextlib.closing(sqlite3.connect(source[0] / "memory/lumina.db")) as original, \
+            contextlib.closing(sqlite3.connect(staged)) as conn:
+        original.backup(conn)
+        conn.execute(ci.FTS_SQL)
+        conn.commit()
+        before = conn.execute("SELECT * FROM chat_messages ORDER BY id").fetchall()
+        schema_before = conn.execute("SELECT name,sql FROM sqlite_master ORDER BY name").fetchall()
+        ar._startup_replay(conn)
+        assert not conn.in_transaction
+        assert conn.execute("SELECT * FROM chat_messages ORDER BY id").fetchall() == before
+        assert conn.execute("SELECT name,sql FROM sqlite_master ORDER BY name").fetchall() == schema_before
+        assert conn.execute("SELECT count(*) FROM chat_messages_fts_docsize").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("gate", ["rows", "space", "time"])
+def test_resource_gated_chat_restore_succeeds_with_source_and_degraded_search(source, target, tmp_path, monkeypatch, gate):
+    from core import chat_history as history
+    from core import chat_search_index as ci
+    from tools import memory
+    expected = []
+
+    def mutate(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(ci.FTS_SQL)
+        for statement in ci.TRIGGERS.values():
+            conn.execute(statement)
+        if gate == "rows":
+            # Exercise the real 50,000-row policy, not a reduced test threshold.
+            conn.executemany("INSERT INTO chat_messages(chat_id,role,content,created_at) VALUES(166,'user',?,'u')",
+                             ((f"overgatecanary source {i}",) for i in range(49998)))
+        else:
+            conn.execute("INSERT INTO chat_messages(chat_id,role,content,created_at) "
+                         "VALUES(166,'user','overgatecanary source','u')")
+        expected.extend(conn.execute("SELECT id,role,content,metadata,created_at FROM chat_messages ORDER BY id").fetchall())
+        conn.execute("COMMIT")
+
+    archive = _hand_built(source, tmp_path, "resource-" + gate, mutate)
+    if gate == "space":monkeypatch.setattr(ci, "_space_available", lambda _c: 0)
+    if gate == "time":monkeypatch.setattr(ci, "MAINTENANCE_SECONDS", 0)
+    data_dir, install = target
+    _plan, receipt = restore(archive, data_dir, install)
+    note = receipt["rebind"]["primary_database"]["chat_search_index"]
+    assert note["status"] == "maintenance_pending" and "pending" in note["detail"]
+    assert ar.verify_restored_root(data_dir, receipt)["passed"] is True
+    db = data_dir / "memory/lumina.db"
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT id,role,content,metadata,created_at FROM chat_messages ORDER BY id").fetchall() == expected
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name IN ('chat_messages_ai','chat_messages_ad')").fetchall()
+    if gate == "rows":assert len(expected) == 50001
+    monkeypatch.setattr(config, "DB_PATH", str(db))
+    assert not history.init_chat_history_fts().ready
+    result = history.search_chat_history("overgatecanary", limit=10**12)
+    assert result.status == "degraded" and 1 <= len(result) <= 20
+    assert len(result.rendered.encode("utf-8")) <= 8192
+    # A skipped/missing/incomplete index must not break authoritative writes.
+    memory.save_chat_message(166, "user", "new source while search is pending")
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        rid = conn.execute("SELECT max(id) FROM chat_messages").fetchone()[0]
+        conn.execute("DELETE FROM chat_messages WHERE id=?", (rid,))
+        assert conn.execute("SELECT id,role,content,metadata,created_at FROM chat_messages ORDER BY id").fetchall() == expected
+    if gate != "rows":
+        monkeypatch.setattr(ci, "_space_available", lambda _c: 10*1024**3)
+        monkeypatch.setattr(ci, "MAINTENANCE_SECONDS", 2.0)
+        assert history.init_chat_history_fts().ready
+        assert history.search_chat_history("overgatecanary").status == "complete"
+
+
+def test_resource_gated_replay_keeps_caller_source_schema_and_transaction(source, monkeypatch):
+    from core import chat_search_index as ci
+    db = source[0] / "memory/lumina.db"
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute(ci.FTS_SQL)
+        for statement in ci.TRIGGERS.values():conn.execute(statement)
+        conn.commit()
+        conn.execute("INSERT INTO chat_messages(chat_id,role,content,created_at) VALUES(166,'user','caller pending','u')")
+        before = conn.execute("SELECT * FROM chat_messages ORDER BY id").fetchall()
+        schema = conn.execute("SELECT name,sql FROM sqlite_master ORDER BY name").fetchall()
+        monkeypatch.setattr(ci, "MAINTENANCE_SECONDS", 0)
+        ar._startup_replay(conn)
+        assert conn.in_transaction
+        assert conn.execute("SELECT * FROM chat_messages ORDER BY id").fetchall() == before
+        assert conn.execute("SELECT name,sql FROM sqlite_master ORDER BY name").fetchall() == schema
+        conn.rollback()
+
+
+@pytest.mark.parametrize("path", ["prepare", "replay"])
+def test_nonresource_index_failure_still_refuses_restore(source, monkeypatch, path):
+    from core import chat_search_index as ci
+    monkeypatch.setattr(ci, "maintain_index", lambda _c: ci.IndexState(False, "size space time words do not prove a gate"))
+    with contextlib.closing(sqlite3.connect(source[0] / "memory/lumina.db")) as conn:
+        before = conn.execute("SELECT * FROM chat_messages ORDER BY id").fetchall()
+        with pytest.raises(ar.RestoreRefused) as exc:
+            (ar._ensure_search_tables if path == "prepare" else ar._startup_replay)(conn)
+        assert exc.value.code == "SQLITE_INVALID"
+        assert conn.execute("SELECT * FROM chat_messages ORDER BY id").fetchall() == before
+
+
+def test_actual_staged_authoritative_corruption_is_refused_even_with_index_gate(v2, target, monkeypatch):
+    from core import chat_search_index as ci
+    real = ar._write_staged
+    def corrupt(staging, rel, data):
+        path = real(staging, rel, data)
+        if rel == "memory/lumina.db":
+            with open(path, "r+b") as fh:fh.write(b"NOT A SQLITE DB!")
+        return path
+    monkeypatch.setattr(ar, "_write_staged", corrupt)
+    monkeypatch.setattr(ci, "MAINTENANCE_SECONDS", 0)
+    data_dir, install = target
+    plan = ar.plan_restore(v2, data_dir, install)
+    with pytest.raises(ar.RestoreRefused) as exc:
+        ar.restore_isolated(plan, v2, approved_plan_digest=plan["plan_digest"])
+    assert exc.value.code == "SQLITE_INVALID"
+    assert not data_dir.exists() and leftovers(data_dir) == []
+
+
 def test_missing_search_tables_are_not_refused_and_first_start_rebuilds_them(source, target, tmp_path, monkeypatch):
     def mutate(conn):
         conn.execute("DROP TABLE skills_fts")          # shipped triggers still name it, as after a partial init
@@ -1988,3 +2141,113 @@ def test_acceptance_re_derives_the_foreign_key_rule(v2, target):
     with contextlib.closing(sqlite3.connect(data_dir / "memory/lumina.db")) as conn:
         assert ar._unshipped_foreign_keys(conn) == ["palace_closets.withheld_reason"]
     assert ar.verify_restored_root(data_dir, receipt)["checks"]["sqlite_schema_vetted"] is False
+
+
+@pytest.mark.parametrize("disposition", ["acknowledge", "reconcile"])
+@pytest.mark.parametrize("archive_format", ["v1", "v2"])
+def test_search_overgate_restore_preserves_pulse_exposure_and_owner_gate(
+        source, target, tmp_path, monkeypatch, disposition, archive_format):
+    """One real archive restores both stores; Search cannot release paid dispatch."""
+    from core import chat_history as history, chat_search_index as ci, dispatch_ledger as dl
+
+    # The source fixture must preserve the Pulse autouse fixture's per-test
+    # path, rather than undoing another fixture's monkeypatches.
+    assert Path(dl.ledger_path()) == tmp_path / "pulse-ledger-root/ledger/dispatch_ledger.db"
+    data, base = source
+    live_path = data / "ledger/dispatch_ledger.db"
+    request = dl.DispatchRequest("openrouter", "openrouter", "synthetic", "api_metered",
+                                 False, "foreground_chat", "work", 100, 50)
+    attribution = dl.Attribution("chat:166")
+    limits = dl.Limits(1000, 10000, 5000, 50000, 3)
+    provenance = dl.Provenance("local_text_submission", None)
+    clock = lambda: 1000000.0
+    with contextlib.closing(dl.DispatchLedger(str(live_path), clock=clock)) as live:
+        shared = live.admit(request, attribution, limits)
+        assert isinstance(shared, dl.Admission)
+        live.mark_sent(shared)
+
+    expected = []
+    def overgate(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(ci.FTS_SQL)
+        for statement in ci.TRIGGERS.values():
+            conn.execute(statement)
+        conn.executemany("INSERT INTO chat_messages(chat_id,role,content,created_at) "
+                         "VALUES(166,'user',?,'u')",
+                         ((f"integrationcanary source {i}",) for i in range(49998)))
+        expected.extend(conn.execute("SELECT * FROM chat_messages ORDER BY id").fetchall())
+        conn.execute("COMMIT")
+
+    with contextlib.closing(sqlite3.connect(data / "memory/lumina.db", isolation_level=None)) as conn:
+        overgate(conn)
+    archive = tmp_path / "pulse-search.zip"
+    if archive_format == "v1":
+        ab.build_agent_backup(str(data), str(base), str(archive),
+                              identity_trailers_path=NO_IDENTITY_TRAILERS, credentials_path=NO_CREDENTIALS)
+        assert ab.verify_agent_backup(str(archive))["valid"] is True
+    else:
+        _build_v2(source, archive)
+        assert abx.verify_export(str(archive))["valid"] is True
+        archive_items = entries(archive)
+        bad_manifest = json.loads(dict(archive_items)["manifest.json"])
+        pulse_member = next(m for m in bad_manifest["members"]
+                            if m["logical_id"] == "state.databases.pulse_dispatch_db")
+        assert pulse_member["database_metadata"]["integrity_check"] == "ok"
+        pulse_member["unsupported_field"] = "still refused"
+        invalid = repack(tmp_path / "unsupported-ledger-field.zip",
+                         [(name, abx._json_bytes(bad_manifest) if name == "manifest.json" else payload)
+                          for name, payload in archive_items])
+        invalid_report = abx.verify_export(str(invalid))
+        assert not invalid_report["valid"] and "EXPORT_MEMBER_FIELDS_UNSUPPORTED" in invalid_report["errors"]
+        with pytest.raises(ar.RestoreRefused):
+            restore(invalid, *target)
+        assert not target[0].exists()
+    if disposition == "reconcile":
+        # A newer source ledger has both a late receipt and another unknown.
+        with contextlib.closing(dl.DispatchLedger(str(live_path), clock=clock)) as live:
+            live.settle(shared, dl.SETTLED_COMPLETE,
+                        usage={"prompt_tokens": 20, "completion_tokens": 2})
+            newer = live.admit(request, attribution, limits)
+            live.mark_sent(newer)
+            live.settle(newer, dl.TRANSPORT_UNKNOWN)
+
+    data_dir, install = target
+    plan, receipt = restore(archive, data_dir, install)
+    assert receipt["rebind"]["primary_database"]["chat_search_index"]["status"] == "maintenance_pending"
+    assert ar.verify_restored_root(data_dir, receipt)["passed"] is True
+    db = data_dir / "memory/lumina.db"
+    assert len(expected) == 50001
+    assert rows(db, "SELECT * FROM chat_messages ORDER BY id") == expected
+    assert not rows(db, "SELECT name FROM sqlite_master WHERE name IN ('chat_messages_ai','chat_messages_ad')")
+    monkeypatch.setattr(config, "DB_PATH", str(db))
+    assert not history.init_chat_history_fts().ready
+    result = history.search_chat_history("integrationcanary", limit=10**12)
+    assert result.status == "degraded" and 1 <= len(result) <= 20
+    assert len(result.rendered.encode("utf-8")) <= 8192
+
+    restored_path = data_dir / "ledger/dispatch_ledger.db"
+    assert restored_path.is_file()
+    with contextlib.closing(dl.DispatchLedger(str(restored_path), clock=clock)) as restored:
+        assert restored.startup_reconciled == {"released_unsent": 0, "crash_unknown": 1}
+        assert restored.restore_pending() == (plan["restore_id"],)
+        before = rows(restored_path, "SELECT receipt_id,state,expo_u,expo_t FROM dispatch")
+        assert before == [(shared.dispatch_id, dl.CRASH_UNKNOWN, 150, 100)]
+        assert restored.admit(request, attribution, limits) == dl.Refusal(dl.R_RESTORED)
+        assert rows(restored_path, "SELECT receipt_id,state,expo_u,expo_t FROM dispatch") == before
+        if disposition == "acknowledge":
+            assert restored.owner_acknowledge_restore(provenance) == (plan["restore_id"],)
+            assert rows(restored_path, "SELECT receipt_id,state,expo_u,expo_t FROM dispatch") == before
+            detail = rows(restored_path, "SELECT detail FROM event WHERE kind='restore_acknowledged'")
+            assert json.loads(detail[0][0])["independently_verified"] is False
+        else:
+            merged = restored.owner_reconcile_restore(str(live_path), provenance)
+            assert (merged["rows_added"], merged["rows_upgraded"]) == (1, 1)
+            again = restored.owner_reconcile_restore(str(live_path), provenance)
+            assert (again["rows_added"], again["rows_upgraded"]) == (0, 0)
+            assert set(rows(restored_path, "SELECT receipt_id,state,expo_u,expo_t FROM dispatch")) == {
+                (shared.dispatch_id, dl.SETTLED_COMPLETE, 22, 20),
+                (newer.dispatch_id, dl.TRANSPORT_UNKNOWN, 150, 100)}
+        assert restored.restore_pending() == ()
+        assert isinstance(restored.admit(request, attribution, limits), dl.Admission)
+    assert rows(db, "SELECT * FROM chat_messages ORDER BY id") == expected
+    assert history.search_chat_history("integrationcanary").status == "degraded"

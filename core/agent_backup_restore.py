@@ -724,12 +724,18 @@ def _startup_replay(conn):
             except sqlite3.DatabaseError:
                 conn.execute("INSERT INTO skills_fts(skills_fts) VALUES ('rebuild')")
         if "chat_messages" in tables:
-            _replay_tables(conn, "chat_messages_fts", ("chat_messages_ai", "chat_messages_ad"))
+            from core.chat_search_index import maintain_index, defer_index, MaintenanceUnavailable
+            state = maintain_index(conn)
+            if not state.ready:
+                if not state.resource_limited:
+                    raise RestoreRefused("SQLITE_INVALID", state.detail)
+                try:
+                    defer_index(conn)
+                except MaintenanceUnavailable as exc:
+                    raise RestoreRefused("SQLITE_INVALID", str(exc)) from None
             rid = conn.execute("INSERT INTO chat_messages (chat_id, role, content, created_at) "
                                "VALUES (0, 'user', 'probe', 't')").lastrowid
             conn.execute("DELETE FROM chat_messages WHERE id=?", (rid,))
-            conn.execute("INSERT INTO chat_messages_fts(rowid, role, content) SELECT m.id, m.role, m.content "
-                         "FROM chat_messages m WHERE m.id NOT IN (SELECT rowid FROM chat_messages_fts)")
         _replay_runtime_writes(conn, tables)
     except sqlite3.Error as exc:
         raise RestoreRefused("SQLITE_INVALID", f"restored database fails the first-start replay: {exc}") from None
@@ -843,15 +849,26 @@ def _ensure_search_tables(conn):
     already holds, as first start would, before the fence writes rows whose
     shipped triggers write to it."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    chat_note = {"status": "not_present"}
     try:
         if "skills" in tables and "skills_fts" not in tables:
             conn.execute(_SHIPPED_FTS["skills_fts"])
             conn.execute("INSERT INTO skills_fts(skills_fts) VALUES ('rebuild')")
-        if "chat_messages" in tables and "chat_messages_fts" not in tables:
-            conn.execute(_SHIPPED_FTS["chat_messages_fts"])
-            conn.execute("INSERT INTO chat_messages_fts(chat_messages_fts) VALUES ('rebuild')")
+        if "chat_messages" in tables:
+            from core.chat_search_index import maintain_index, defer_index, MaintenanceUnavailable
+            state = maintain_index(conn)
+            if not state.ready:
+                if not state.resource_limited:
+                    raise RestoreRefused("SQLITE_INVALID", state.detail)
+                try:
+                    defer_index(conn)
+                except MaintenanceUnavailable as exc:
+                    raise RestoreRefused("SQLITE_INVALID", str(exc)) from None
+            chat_note = {"status": "ready" if state.ready else "maintenance_pending",
+                         "detail": state.detail}
     except sqlite3.Error as exc:
         raise RestoreRefused("SQLITE_INVALID", f"restored database fails the first-start replay: {exc}") from None
+    return chat_note
 
 
 def _free_skill_name(conn, name, tracked):
@@ -979,7 +996,7 @@ def _finalize_sqlite(path, base_dir, tracked, primary, data_dir=None):
         if primary:
             has_origin = _skills_shape(conn)
             _fts_shape(conn)
-            _ensure_search_tables(conn)
+            note["chat_search_index"] = _ensure_search_tables(conn)
             rebound = demoted = 0
             deferred, conflicts = [], []
             if has_origin is not None:

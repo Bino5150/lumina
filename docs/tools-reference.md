@@ -114,8 +114,8 @@ separate from Browser Companion below — neither falls back to the other.
 | Tool | Purpose |
 |---|---|
 | `save_memory` | Save a flat memory entry. |
-| `search_memory` | Search flat memory. |
-| `get_recent_memories` | List recent flat memories. |
+| `search_memory` | Bounded literal flat-memory search with exact label narrowing. Call `palace_recall` explicitly for the Palace. |
+| `get_recent_memories` | Bounded recent flat memories; integer limit clamps to 1..50. |
 | `delete_memory` | Delete a memory and the MemPalace copies saved with it (staged — Tier-2 approval gate). |
 
 ## MemPalace
@@ -124,7 +124,7 @@ separate from Browser Companion below — neither falls back to the other.
 |---|---|
 | `palace_remember` | Write into the Wings/Rooms/Closets/Drawers hierarchy. Layers 0/1 are owner-granted only: asking for one stores at Layer 2 and stages a promotion request for you to review in Pending Actions. |
 | `palace_hall` | Store a cross-cutting fact in a Hall (facts/events/preferences/advice/discoveries). Layers 0/1 follow the same rule as `palace_remember`. |
-| `palace_recall` | Keyword search over the MemPalace. |
+| `palace_recall` | Literal Drawer search, wing narrowing, default 5/max 20; source IDs and explicit provenance, excluding withheld/ineligible records. |
 | `palace_status` | MemPalace state/summary. |
 | `palace_review_writes` | List flagged/reviewable writes. |
 | `palace_undo_write` | Undo a single dream or compaction write in the nightstand (provenance-stamped by this version); refuses anything else. |
@@ -134,7 +134,7 @@ separate from Browser Companion below — neither falls back to the other.
 | Tool | Purpose |
 |---|---|
 | `save_knowledge` | Save a reference entry. |
-| `search_knowledge` | Keyword-search the knowledge base. |
+| `search_knowledge` | Literal title/content search, category narrowing, at most ten bounded excerpts with IDs for `read_knowledge`. |
 | `list_knowledge` | List entries by category. |
 | `read_knowledge` | Read one entry in full. |
 | `delete_knowledge` | Delete an entry (staged — Tier-2 approval gate). |
@@ -145,9 +145,14 @@ separate from Browser Companion below — neither falls back to the other.
 
 | Tool | Purpose |
 |---|---|
-| `search_chat_history` | Full-text (FTS5) search over the raw message log. |
-| `get_chat_session` | Fetch one chat session. |
-| `list_recent_chats` | List recent chat sessions. |
+| `search_chat_history` | Bounded OR-keyword/quoted-phrase search, newest first, default 8/max 20. FTS requires startup source parity and read-only runtime checks; unready/empty/error source fallback is explicitly degraded. |
+| `get_chat_session` | One exact chat, default/max 50 messages/page; continue with `after_message_id=M`. Read `chat_row:C:M` with `chat_id=C, message_id=M`, then `content_offset=N` for further excerpt chunks. |
+| `list_recent_chats` | Bounded recent sessions with message counts; default 20/max 50. |
+
+Search/page output is capped at 8,192 UTF-8 bytes including notices, so pages
+may contain fewer rows. Queries are capped at 256 characters and 32 terms;
+wildcards are literal. Invalid, degraded, incomplete and unavailable statuses
+remain explicit. See [retrieval limits and readback](memory.md#chat-history-search).
 
 ## Skills
 

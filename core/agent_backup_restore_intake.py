@@ -116,6 +116,8 @@ _UNIT_POLICY = {
     "primary_database": ("recover", "Chats, messages, memories, Palace, Knowledge Base and the Skills "
                                     "index, as one coherent database"),
     "flight_recorder": ("recover", "Flight Recorder telemetry history"),
+    "pulse_dispatch_ledger": ("recover", "Pulse dispatch exposure history; paid requests remain refused "
+                                          "until owner reconciliation or acknowledgement"),
     "generation_artifacts": ("recover", "Generated images and their manifests, each hash-checked against "
                                         "its database row; image paths are rebound to the restored "
                                         "folder, never to the source"),
@@ -150,6 +152,7 @@ _NEEDS_PRIMARY_DB = ("overlay.skills.", "state.artifacts.generation.")
 _DATA_TARGETS = {
     "primary_database": ["memory/lumina.db"],
     "flight_recorder": ["telemetry/flight_recorder.db"],
+    "pulse_dispatch_ledger": ["ledger/dispatch_ledger.db"],
     "generation_artifacts": ["artifacts/generation"],
     "preferences": ["memory/prefs.json"],
     "knowledge_pack_installation": ["knowledge_packs_installed.json"],
@@ -290,6 +293,7 @@ def _read(z, name):
 def _unit_of(logical_id):
     fixed = {"state.databases.lumina_db": "primary_database",
              "state.telemetry.flight_recorder_db": "flight_recorder",
+             "state.databases.pulse_dispatch_db": "pulse_dispatch_ledger",
              "state.preferences.prefs_json": "preferences",
              "overlay.projects.projectlist": "project_list",
              abx.MARKER_ID: "knowledge_pack_installation",

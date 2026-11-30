@@ -7,7 +7,9 @@ database. This page covers each one and what it actually guarantees.
 
 A flat, weighted "let me jot this down" memory (`tools/memory.py`):
 `save_memory`, `search_memory`, `get_recent_memories`, `delete_memory`.
-Simple, direct, no layering.
+Simple, direct, no layering. `search_memory` searches only this flat store;
+a miss does not implicitly search the Palace. Call `palace_recall` explicitly
+when that separately enabled corpus is needed. Label narrowing is preserved.
 
 Each saved memory is also written into the MemPalace (below), and the two
 are written together or not at all. Deleting a memory — from Settings →
@@ -53,7 +55,7 @@ while exact names, emails, URLs, hashes, and other opaque identifiers are
 protected from lossy abbreviation.
 
 **Search is keyword-based, not full-text-indexed.** `palace_recall` uses a
-plain SQL `LIKE '%query%'` match — there is no FTS5 table backing the
+literal SQL substring match (percent, underscore and backslash match themselves) — there is no FTS5 table backing the
 MemPalace. (FTS5 genuinely does back two *other* subsystems — see [Chat
 History Search](#chat-history-search) and [Skills](personas-and-skills.md#skills)
 below — but not this one.)
@@ -209,11 +211,83 @@ Three fields, not two, feed Lumina's picture of who you are:
 
 ## Chat History Search
 
-Full-text search over the raw message log — genuinely FTS5-indexed
-(unlike the MemPalace), available as an on-demand tool
+On-demand search over the authoritative raw message log
 (`search_chat_history`, plus `get_chat_session`/`list_recent_chats`).
-Falls back to a plain `LIKE` query only if FTS5 returns nothing or errors.
-Never auto-injected — Lumina has to decide to search it.
+Keyword terms are OR-matched; paired double quotes request a phrase. Results
+remain newest first. Queries normalize to NFC; original source text does not.
+The existing FTS5 index is checked against authoritative message content at
+startup. A known-shaped incomplete index is rebuilt atomically within the
+maintenance budget; original messages are never rewritten. Indexed reads
+require a successful startup proof bound to the current database file, exact
+sync definitions and read-only source/posting membership checks. The supported
+writers append/delete immutable messages in the same transaction as their index
+updates. These lightweight checks are not a full content proof on each query:
+direct SQL UPDATE or index manipulation can evade them until maintenance/restart.
+Switching database roots or replacing the file invalidates runtime readiness.
+If FTS is unready, returns nothing or fails, a bounded, explicitly **degraded**
+literal term/phrase substring search reads the source. It approximates FTS matching;
+an empty degraded result is not proof that evidence does not exist.
+Queries containing literal percent, underscore or backslash use the source
+fallback so FTS punctuation rules cannot discard those literal characters.
+Nothing is automatically injected.
+
+Startup maintenance is bounded at 50,000 messages, 32 MiB of indexed role/content
+text and two seconds, with conservative disk reserve. An over-budget or
+unverifiable index stays unavailable for indexed retrieval; bounded source
+fallback remains available. No model read rebuilds the index or takes the writer
+lock for a full parity diagnostic. The disk reserve is checked **before** parity,
+even when verification would be a no-op; low free space can therefore keep search
+degraded until space is available. Optimizing that order is deferred.
+
+For validated disaster recovery, **Restore succeeds; Search degrades** when only
+an index size, space or time gate is exceeded. Unfinished derived work is rolled
+back; the staged copy defers only the known chat sync pair so ordinary source
+append/delete remains usable. Source rows and existing derived table contents
+are preserved, the receipt says maintenance pending, and no index-ready proof
+is installed. A later eligible startup recreates the same sync pair and proves
+or rebuilds parity. Archive validation, authoritative database integrity and
+unknown-schema/genuine-corruption refusals remain enforced. The source schema
+and existing INSERT/DELETE trigger allowlist remain unchanged.
+
+Each result carries `chat_row:<chat_id>:<message_id>`, original role/time where
+available, and an exact source excerpt with explicit truncation. A user role
+alone does not establish owner authorship. Read the cited source using
+`get_chat_session(chat_id=C, message_id=M)`. Long messages return at most 600
+characters per chunk; use the footer's `content_offset` to read the next chunk.
+For whole-chat browsing, pages contain at most 50 messages in chronological
+`(created_at,id)` order. Continue with the footer's `after_message_id` from
+the last message actually returned. An ambiguous partial name asks for one
+chat ID, and an anchor from another chat is rejected. Concurrent deletion can
+invalidate an anchor; pages do not pin a snapshot across separate calls.
+
+### Retrieval limits and status
+
+The four searches accept at most 256 query characters, 1,024 UTF-8 bytes and
+32 terms. Empty queries, malformed quotes and control/format characters are
+rejected before reading the database. Supplied empty narrowing filters are
+errors; labels/categories/wings narrow retrieval and do not create access
+permissions. Existing tool profiles still govern exposure.
+
+Runtime integer limits clamp to 1..20 for chat search (default 8) and Palace
+recall (default 5), and 1..50 for recent memories (default 5), recent chats
+(default 20) and session pages (default 50). Bool and other noninteger limits
+are rejected. Flat/Knowledge search remains capped at ten hits. Search,
+recent-list and session-page responses are capped at 8,192 UTF-8 bytes,
+including metadata and continuation/status notices; the byte budget can
+return fewer rows than the requested count. Excerpts/metadata can be
+truncated explicitly. Palace uses source Drawer IDs and recorded provenance,
+never arbitrary tags as evidence of owner authority; withheld/dangling-parent
+Drawers are excluded.
+
+A completed bounded query is not exhaustive evidence. Degraded, incomplete
+(deadline or contention), unavailable, invalid and ambiguous responses are
+explicit. A failed/timed-out read is never reported as a clean no-match.
+Reads use local cooperative SQL/operation budgets (250 ms and six seconds,
+including connection acquisition), rather than an unlimited fallback.
+Python list consumers receive a list subclass with `status`, `detail`,
+`more`, continuation attributes and `rendered`; no error/sentinel row is
+inserted. Preserve that object to inspect empty-result status. Registry
+formatters show the status and continuation text automatically.
 
 ## Knowledge Base
 

@@ -9,6 +9,7 @@ from datetime import datetime
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
+from core import search_safety as ss
 
 
 def get_db():
@@ -126,47 +127,50 @@ def save_memory(content: str, label: str = "general", *, untrusted: bool = True)
     return f"Memory saved [{label}]. Compressed: {compressed_preview}"
 
 
+def _render_memory(row):
+    return (f"[{row['id']}] memory:{row['id']}; label={ss.meta(row['label'])}; "
+            f"time={ss.meta(row['created_at'])}; authorship unknown\n" + ss.excerpt(row))
+
+
+def _memory_search_rows(op, clause, parameters, limit):
+    raw = op.rows(f"""SELECT id,substr(label,1,129) AS label,
+                     substr(content,1,513) AS content,substr(created_at,1,129) AS created_at
+                     FROM memories {clause} ORDER BY memories.created_at DESC,memories.id DESC LIMIT ?""",
+                  (*parameters, limit+1))
+    return [ss.source_row(r, {'label':128,'content':512,'created_at':128}) for r in raw]
+
+
 def search_memory(query: str, label: str = None) -> str:
-    """Search memories by keyword, optionally filtered by label."""
-    conn = get_db()
-    if label:
-        rows = conn.execute(
-            "SELECT id, label, content, created_at FROM memories WHERE label=? AND content LIKE ? ORDER BY created_at DESC LIMIT 10",
-            (label, f"%{query}%")
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT id, label, content, created_at FROM memories WHERE content LIKE ? ORDER BY created_at DESC LIMIT 10",
-            (f"%{query}%",)
-        ).fetchall()
-    conn.close()
-    if not rows:
-        # Fall through to palace recall if flat search empty
-        try:
-            from tools.palace import palace_recall
-            return palace_recall(query)
-        except Exception:
-            return f"No memories found for '{query}'."
-    return "\n".join(f"[{r['id']}] ({r['label']}) {r['content']}" for r in rows)
+    """Literal flat-memory search. Palace is a separately enabled tool."""
+    try:
+        query = ss.query_text(query)
+        label = ss.optional_filter(label, 'label')
+        clause, parameters = "WHERE content LIKE ? ESCAPE '\\'", [ss.literal_pattern(query)]
+        if label is not None:
+            clause += ' AND label=?'
+            parameters.append(label)
+        with ss.read_operation(get_db) as op:
+            rows = _memory_search_rows(op, clause, parameters, 10)
+            result = ss.result_rows(rows[:10], _render_memory, empty='No memories found. Use palace_recall explicitly to search the Palace.', more=len(rows)>10)
+            op.check()
+            return result.rendered
+    except (ss.SearchInputError, ss.SearchTimeout, sqlite3.Error, UnicodeError) as exc:
+        return ss.failed_result(exc).rendered
 
 
 def get_recent_memories(limit: int = 5, label: str = None) -> str:
-    """Get most recent memories, optionally filtered by label."""
-    conn = get_db()
-    if label:
-        rows = conn.execute(
-            "SELECT id, label, content, created_at FROM memories WHERE label=? ORDER BY created_at DESC LIMIT ?",
-            (label, limit)
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT id, label, content, created_at FROM memories ORDER BY created_at DESC LIMIT ?",
-            (limit,)
-        ).fetchall()
-    conn.close()
-    if not rows:
-        return "No memories stored yet."
-    return "\n".join(f"[{r['id']}] ({r['label']}) {r['content']}" for r in rows)
+    """Bounded recent flat memories, preserving supplied label narrowing."""
+    try:
+        limit = ss.limit_value(limit, 50)
+        label = ss.optional_filter(label, 'label')
+        clause, parameters = ('WHERE label=?', [label]) if label is not None else ('', [])
+        with ss.read_operation(get_db) as op:
+            rows = _memory_search_rows(op, clause, parameters, limit)
+            result = ss.result_rows(rows[:limit], _render_memory, empty='No memories stored yet.', more=len(rows)>limit)
+            op.check()
+            return result.rendered
+    except (ss.SearchInputError, ss.SearchTimeout, sqlite3.Error, UnicodeError) as exc:
+        return ss.failed_result(exc).rendered
 
 
 LEGACY_UNLINKED_NOTICE = (
@@ -284,7 +288,7 @@ def register_memory_tools(registry):
 
     registry.register(
         "search_memory", search_memory,
-        "Search memories by keyword. Optionally filter by label.",
+        "Search flat memories by literal keyword, optionally narrowed by exact label. Bounded excerpts; use palace_recall explicitly for the Palace.",
         {
             "type": "object",
             "properties": {
@@ -297,7 +301,7 @@ def register_memory_tools(registry):
 
     registry.register(
         "get_recent_memories", get_recent_memories,
-        "Get most recent memories. Optionally filter by label.",
+        "Get bounded recent flat memories, optionally narrowed by exact label; runtime limit 1..50.",
         {
             "type": "object",
             "properties": {

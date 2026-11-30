@@ -8,6 +8,7 @@ from datetime import datetime
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
+from core import search_safety as ss
 
 
 def get_db():
@@ -107,26 +108,28 @@ def read_knowledge(entry_id: int) -> str:
 
 
 def search_knowledge(query: str, category: str = None) -> str:
-    """Search knowledge base by keyword. Optionally filter by category."""
-    conn = get_db()
-    if category:
-        rows = conn.execute(
-            "SELECT id, category, title, content FROM knowledge WHERE category=? AND (content LIKE ? OR title LIKE ?) ORDER BY updated_at DESC LIMIT 10",
-            (category.lower(), f"%{query}%", f"%{query}%")
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT id, category, title, content FROM knowledge WHERE content LIKE ? OR title LIKE ? ORDER BY updated_at DESC LIMIT 10",
-            (f"%{query}%", f"%{query}%")
-        ).fetchall()
-    conn.close()
-    if not rows:
-        return f"No knowledge found for '{query}'."
-    results = []
-    for r in rows:
-        label = f"[{r['title']}] " if r['title'] else ""
-        results.append(f"[{r['id']}] ({r['category']}) {label}{r['content'][:200]}")
-    return "\n".join(results)
+    """Bounded literal title/content search; storage truncation is unchanged."""
+    try:
+        query = ss.query_text(query)
+        category = ss.optional_filter(category, 'category')
+        clause = "(content LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')"
+        parameters = [ss.literal_pattern(query), ss.literal_pattern(query)]
+        if category is not None:
+            clause += ' AND category=?'
+            parameters.append(category.lower())
+        with ss.read_operation(get_db) as op:
+            raw = op.rows(f"""SELECT id,substr(category,1,129) AS category,
+                          substr(title,1,129) AS title,substr(content,1,201) AS content
+                          FROM knowledge WHERE {clause} ORDER BY updated_at DESC,id DESC LIMIT 11""", parameters)
+            rows = [ss.source_row(r, {'category':128,'title':128,'content':200}) for r in raw]
+            result = ss.result_rows(rows[:10],
+                lambda r: (f"[{r['id']}] knowledge:{r['id']}; category={ss.meta(r['category'])}; "
+                           f"title={ss.meta(r['title'])}; authorship unknown\n" + ss.excerpt(r)),
+                empty='No knowledge found.', more=len(rows)>10)
+            op.check()
+            return result.rendered
+    except (ss.SearchInputError, ss.SearchTimeout, sqlite3.Error, UnicodeError) as exc:
+        return ss.failed_result(exc).rendered
 
 
 def save_person(name: str, info: str) -> str:
@@ -203,7 +206,7 @@ def register_knowledge_tools(registry):
 
     registry.register(
         "search_knowledge", search_knowledge,
-        "Search the knowledge base by keyword. Optionally filter by category.",
+        "Search the knowledge base by literal title/content substring, optionally narrowed by category. Bounded excerpts with IDs for read_knowledge.",
         {
             "type": "object",
             "properties": {

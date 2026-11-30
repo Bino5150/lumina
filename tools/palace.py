@@ -26,6 +26,7 @@ from datetime import datetime
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
+from core import search_safety as ss
 from tools.temporal_decay import decay_engine
 
 # ── DB Setup ───────────────────────────────────────────────────────────────────
@@ -1292,50 +1293,42 @@ def build_context_block(max_tokens: int = 400, inject_limit: int = None, pin_tag
 # ── Recall (L3 search) ─────────────────────────────────────────────────────────
 
 def palace_recall(query: str, wing: str = None, limit: int = 5) -> str:
+    """Bounded literal Drawer recall, with source identity and fixed provenance.
+
+    Arbitrary saved tags remain on disk, never rendered as trust metadata.
     """
-    Search verbatim Drawer contents (L3).
-    Returns formatted results with source wing/room.
-
-    PALACE-GUARD-01B-2: drawers of a lifecycle-withheld closet never surface
-    here (nor in build_context_block / palace_review_writes) until explicit
-    remediation -- the whole closet is pending owner review.
-    """
-    conn = get_db()
-    if wing:
-        wing_id = _get_wing_id(conn, wing)
-        if not wing_id:
-            conn.close()
-            return f"Wing '{wing}' not found."
-        rows = conn.execute("""
-            SELECT d.id, d.content, d.tags, d.created_at, r.name as room, w.name as wing
-            FROM palace_drawers d
-            JOIN palace_rooms r ON d.room_id = r.id
-            JOIN palace_wings w ON r.wing_id = w.id
-            LEFT JOIN palace_closets c ON c.id = d.closet_id
-            WHERE (d.closet_id IS NULL OR c.withheld_reason IS NULL) AND w.id=? AND d.content LIKE ?
-            ORDER BY d.created_at DESC LIMIT ?
-        """, (wing_id, f"%{query}%", limit)).fetchall()
-    else:
-        rows = conn.execute("""
-            SELECT d.id, d.content, d.tags, d.created_at, r.name as room, w.name as wing
-            FROM palace_drawers d
-            JOIN palace_rooms r ON d.room_id = r.id
-            JOIN palace_wings w ON r.wing_id = w.id
-            LEFT JOIN palace_closets c ON c.id = d.closet_id
-            WHERE (d.closet_id IS NULL OR c.withheld_reason IS NULL) AND d.content LIKE ?
-            ORDER BY d.created_at DESC LIMIT ?
-        """, (f"%{query}%", limit)).fetchall()
-    conn.close()
-
-    if not rows:
-        return f"No memories found for '{query}'."
-
-    out = []
-    for r in rows:
-        tags = json.loads(r["tags"]) if r["tags"] else []
-        tag_str = f" [{', '.join(tags)}]" if tags else ""
-        out.append(f"[{r['wing']}/{r['room']}]{tag_str} {r['content'][:300]}")
-    return "\n".join(out)
+    try:
+        query = ss.query_text(query)
+        wing = ss.optional_filter(wing, 'wing')
+        limit = ss.limit_value(limit, 20)
+        where = ("(d.closet_id IS NULL OR (c.id IS NOT NULL AND c.withheld_reason IS NULL)) "
+                 "AND d.content LIKE ? ESCAPE '\\'")
+        parameters = [ss.literal_pattern(query)]
+        if wing is not None:
+            where += ' AND w.name=?'
+            parameters.append(wing)
+        with ss.read_operation(get_db) as op:
+            raw = op.rows(f"""SELECT d.id,substr(d.content,1,301) AS content,
+                          substr(d.created_at,1,129) AS created_at,
+                          substr(r.name,1,129) AS room,substr(w.name,1,129) AS wing,
+                          substr(d.origin,1,129) AS origin,d.untrusted,d.source_memory_id
+                          FROM palace_drawers d
+                          JOIN palace_rooms r ON d.room_id=r.id JOIN palace_wings w ON r.wing_id=w.id
+                          LEFT JOIN palace_closets c ON c.id=d.closet_id
+                          WHERE {where} ORDER BY d.created_at DESC,d.id DESC LIMIT ?""", (*parameters,limit+1))
+            rows = [ss.source_row(r, {'content':300,'created_at':128,'room':128,'wing':128,'origin':128}) for r in raw]
+            def render(row):
+                origin = row['origin'] if row['origin'] in SYNTHESIZED_ORIGINS else 'unknown'
+                trust = 'lower-trust' if row['untrusted'] else 'authorship unknown'
+                return (f"[{ss.meta(row['wing'])}/{ss.meta(row['room'])}] drawer:{row['id']}; "
+                        f"source wing={ss.meta(row['wing'])}, room={ss.meta(row['room'])}; "
+                        f"time={ss.meta(row['created_at'])}; recorded_origin={origin}; {trust}; owner authorship unverified\n"
+                        + ss.excerpt(row))
+            result = ss.result_rows(rows[:limit], render, empty='No memories found.', more=len(rows)>limit)
+            op.check()
+            return result.rendered
+    except (ss.SearchInputError, ss.SearchTimeout, sqlite3.Error, UnicodeError) as exc:
+        return ss.failed_result(exc).rendered
 
 
 def palace_status() -> str:
@@ -1363,7 +1356,7 @@ def list_flagged_writes(tag: str = "dream-sweep", limit: int = 20) -> list[dict]
         JOIN palace_rooms r ON d.room_id = r.id
         JOIN palace_wings w ON r.wing_id = w.id
         LEFT JOIN palace_closets c ON c.id = d.closet_id
-        WHERE (d.closet_id IS NULL OR c.withheld_reason IS NULL) AND d.tags LIKE ?
+        WHERE (d.closet_id IS NULL OR (c.id IS NOT NULL AND c.withheld_reason IS NULL)) AND d.tags LIKE ?
         ORDER BY d.created_at DESC LIMIT ?
     """, (f'%"{tag}"%', limit)).fetchall()
     conn.close()
@@ -1553,7 +1546,7 @@ def register_palace_tools(registry):
     registry.register(
         name="palace_recall",
         fn=palace_recall,
-        description="Search verbatim memories (L3 deep recall) by keyword, optionally in a specific wing.",
+        description="Search bounded verbatim Drawer excerpts by literal keyword, optionally narrowed by wing; runtime limit 1..20. Returns Drawer IDs and recorded provenance, never owner authority from tags.",
         parameters={
             "type": "object",
             "properties": {

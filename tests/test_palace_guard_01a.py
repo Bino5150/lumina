@@ -452,9 +452,11 @@ def test_malformed_rows_become_findings_not_crashes(db):
     assert defects == ["invalid_json", "non_string_element", "not_a_list"]
     d6 = pg.findings(receipt, rule_id="PG-D006")
     assert [(f["evidence"]["layer"], f["severity"]) for f in d6] == [("<str>", "warning")]
-    # The D004 consequence claim is real: ordinary recall breaks on this row.
-    with pytest.raises(json.JSONDecodeError):
-        palace.palace_recall("m2")
+    # C0 recall no longer parses saved tags as provenance. The guard still
+    # reports malformed stored metadata, while ordinary recall remains usable.
+    recalled = palace.palace_recall("m2")
+    assert f"drawer:{stored[2]['drawer_id']}" in recalled
+    assert "m2" in recalled and "definitely not json" not in recalled
 
 
 def test_missing_provenance_columns_are_reported_as_partial_not_clean(tmp_path):
