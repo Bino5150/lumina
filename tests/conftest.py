@@ -49,6 +49,12 @@ os.environ["LUMINA_CHATGPT_AUTH_DIR"] = os.path.join(_TEST_DATA_ROOT, "chatgpt_a
 # lives in the per-user runtime dir ($XDG_RUNTIME_DIR/lumina), shared with a
 # real Lumina on this machine -- never let a test take or probe that one.
 os.environ["LUMINA_RUNTIME_DIR"] = os.path.join(_TEST_DATA_ROOT, "runtime")
+# BROWSER-COMPANION-MULTIVERSAL-01: the Chrome Companion root is per body and
+# lives OUTSIDE the data dir (default ~/.local/share/lumina-companion/<lineage>/state).
+# A test that builds an owner agent must never see -- or start a hub for -- the
+# real machine's companion, so point the default at a path that does not exist
+# (a sibling of the data dir, never inside it, which the soul guard would refuse).
+os.environ["LUMINA_COMPANION_ROOT"] = _TEST_DATA_ROOT + "-companion"
 os.environ["LUMINA_TESTING"] = "1"
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -310,3 +316,17 @@ def _suspension_owner_root_turn():
     token = suspension_runtime.capture(suspension.OWNER_SCOPE)
     with suspension.carrying(token):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_body_identity(tmp_path_factory, monkeypatch):
+    """BROWSER-COMPANION-MULTIVERSAL-01: a Chrome Companion root is bound to the
+    machine that made it (a fingerprint of /etc/machine-id). No test may depend on
+    the identity of the machine running it -- a clean CI container may not even
+    have /etc/machine-id -- so every test sees one fixed synthetic identity unless
+    it patches `chrome_companion.body.MACHINE_ID_PATH` itself."""
+    from chrome_companion import body
+    path = tmp_path_factory.mktemp("machine-id") / "machine-id"
+    path.write_text("0123456789abcdef0123456789abcdef\n")
+    monkeypatch.setattr(body, "MACHINE_ID_PATH", str(path))
+    yield

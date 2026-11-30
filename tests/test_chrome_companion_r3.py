@@ -574,7 +574,7 @@ def test_cli_refusal_names_no_link_target_and_no_file_contents(lab, monkeypatch)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(loose))
     err, out = io.StringIO(), io.StringIO()
     with redirect_stderr(err), redirect_stdout(out):
-        code = companion_cli.main(["--data-dir", str(lab.data_dir), "install", "--extension-id", EXT_ID])
+        code = companion_cli.main(["--lineage", "dev", "--companion-root", str(lab.data_dir), "install", "--extension-id", EXT_ID])
     assert code == 1
     text = err.getvalue() + out.getvalue()
     assert "writable by other users" in text

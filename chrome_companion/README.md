@@ -156,10 +156,20 @@ your tabs
 - Diagnostics record metadata only (operation, timing, sizes, hashed
   origin) — never page text, titles, full URLs or pairing IDs.
 
-## Setup (once)
+## Setup (once per body)
 
-Use the same data directory as the Lumina build you run (`LUMINA_DATA_DIR`;
-the default install uses `~/.local/share/lumina`).
+A **body** is one operating-system install of Lumina (for example Mint, or Kali).
+Each body has its own companion installation, its own Chrome profile and its own
+pairing, kept in that body's **companion root** -- never in the shared Lumina
+data directory (the soul), which several bodies may share. Installing or pairing
+on one body can never overwrite or adopt another body's installation.
+
+The default root is `~/.local/share/lumina-companion/<lineage>/state`, where the
+lineage is `release` for the public build and `dev` for the development build.
+Set `LUMINA_COMPANION_ROOT`, or pass `--companion-root`, to use another. A root
+that is, or sits inside, a Lumina data directory is refused, and a root made by
+another machine is never used (a marker in it fingerprints the machine). In the
+commands below `ROOT` is that directory and `LINEAGE` is `release` or `dev`.
 
 1. In the Chrome profile Lumina should use: `chrome://extensions` →
    enable **Developer mode** → **Load unpacked** → select
@@ -168,20 +178,22 @@ the default install uses `~/.local/share/lumina`).
 2. Register the native host:
 
    ```bash
-   python scripts/chrome_companion_setup.py --data-dir ~/.local/share/lumina install --extension-id <EXTENSION_ID>
+   python scripts/chrome_companion_setup.py --lineage LINEAGE --companion-root ROOT install --extension-id <EXTENSION_ID>
    ```
 
    The installer refuses (and does not "fix") a Chrome directory that other
    users can write, or an unexpected link or file where it writes. It
    checks every directory on the way there, including those a linked
    (relocated) profile passes through, and writes only into the directories
-   it actually opened and checked.
+   it actually opened and checked. It also refuses to take over a Chrome host
+   manifest that already registers a different launcher (another root or
+   lineage) unless you pass `--replace-manifest`.
 
 3. Open the **Lumina Companion** popup in Chrome, click **Copy** next to the
    pairing ID, then:
 
    ```bash
-   python scripts/chrome_companion_setup.py --data-dir ~/.local/share/lumina pair <PAIRING_ID>
+   python scripts/chrome_companion_setup.py --companion-root ROOT pair <PAIRING_ID>
    ```
 
 4. Restart Lumina. The popup should show **Connected to Lumina**.
@@ -191,8 +203,44 @@ the default install uses `~/.local/share/lumina`).
    **Allow navigation this session** in the popup. **Stop navigation** or
    **PAUSE LUMINA** withdraws it.
 
-`status`, `unpair` and `uninstall` are also available. Reloading the
-extension keeps its pairing; removing it creates a new pairing ID.
+`status`, `unpair` and `uninstall` are also available. `status` is read-only: it
+creates nothing, says whether this body is installed, whether its launcher,
+host config, socket and Chrome manifest agree with each other (and whether the
+launcher's interpreter and pinned host script exist on this machine), and
+whether a pre-per-body install is still sitting in a Lumina data directory.
+Reloading the extension keeps its pairing; removing it creates a new pairing ID.
 
 Chrome 137+ no longer loads extensions from the command line, so step 1 is
 manual by design.
+
+## Upgrading an installation made before per-body roots
+
+Earlier versions kept the install record, the pairing, the host config and the
+launcher in the shared Lumina data directory. Lumina no longer reads them
+there: until you migrate, the `chrome_*` tools are absent and Lumina prints one
+line naming the command. `migrate` moves the wiring into this body's root. It
+does **not** upgrade the native host (the staged launcher is the old launcher
+with exactly one change, the path of its config file, so the same interpreter
+and the same pinned host script run), does not change the extension, and does
+not re-pair (same pairing, same instance). The legacy files are only read,
+never changed, so the previous version keeps working and `--rollback` returns
+Chrome to exactly where it was. A body adopts the old install only if this
+machine's Chrome host manifest already registers the old launcher and the old
+launcher's interpreter and host script exist here; a different OS that merely
+sees the shared data directory adopts nothing.
+
+```bash
+# 1. preview (writes nothing)
+python scripts/chrome_companion_setup.py --lineage LINEAGE --companion-root ROOT migrate --from-data-dir ~/.local/share/lumina
+# 2. copy the wiring into this body's root (repeatable; changes nothing outside ROOT)
+python scripts/chrome_companion_setup.py --lineage LINEAGE --companion-root ROOT migrate --from-data-dir ~/.local/share/lumina --stage
+# 3. restart Lumina, then point Chrome's host manifest at the staged launcher
+python scripts/chrome_companion_setup.py --lineage LINEAGE --companion-root ROOT migrate --activate
+# undo step 3 (the staged state is kept)
+python scripts/chrome_companion_setup.py --lineage LINEAGE --companion-root ROOT migrate --rollback
+```
+
+Between the restart and `--activate` (a few minutes) Chrome still connects to
+the old location, so the companion reports `not_connected`. Removing the old
+files from the data directory afterwards is your decision; nothing does it for
+you.

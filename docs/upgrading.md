@@ -361,3 +361,16 @@ The labels and safety actions above come from
 [the suspension dialog](../ui/suspension_dialog.py),
 [its runtime](../core/suspension_runtime.py) and
 [the safety store](../core/suspension.py).
+
+## Browser Companion: one installation per body
+
+If you installed the Chrome Companion with an earlier version, its install record
+and pairing were kept in your Lumina data folder. They now belong to the body
+(operating-system install) that made them, in a separate companion root, and
+Lumina no longer reads them from the data folder. After updating, the Chrome
+tools are absent and Lumina prints a line naming the fix until you run the
+one-time `migrate` command described in
+[chrome_companion/README.md](../chrome_companion/README.md#upgrading-an-installation-made-before-per-body-roots).
+It keeps your pairing and your pinned host, never modifies the old files, and
+can be undone with `--rollback`. If you never installed the Chrome Companion,
+nothing changes for you.

@@ -48,8 +48,9 @@ Owner-only: these tools reach Lumina's logged-in Gmail/GitHub/Reddit
 sessions, so they are hard-excluded from non-owner agents (never registered)
 and listed in core/tool_profiles.OWNER_ONLY_TOOLS (stripped from any
 subagent profile). They are registered only once the companion is installed
-for this data dir (scripts/chrome_companion_setup.py install), so an unconfigured
-Lumina carries no extra tool schemas.
+for THIS BODY's companion root (scripts/chrome_companion_setup.py install; an
+installation made before per-body roots is moved with `migrate`), so an
+unconfigured Lumina carries no extra tool schemas.
 """
 from __future__ import annotations
 
@@ -257,14 +258,52 @@ def _observed(response: dict) -> dict:
             "origin": observed.get("origin"), "document_id": observed.get("document_id")}
 
 
+_ANNOUNCED: set[str] = set()
+
+
+def _announce_unavailable(exc) -> None:
+    """One operator-visible line per process (never tool- or model-visible) when
+    this body has no usable companion. A body with simply nothing installed stays
+    silent unless a pre-per-body install is still sitting in the soul, which is
+    the one case an owner needs told: the tools are absent until ``migrate``."""
+    code = getattr(exc, "code", "body_state_unreadable")
+    if code == "body_state_missing":
+        try:
+            import config
+            from chrome_companion import body as body_identity
+            legacy = body_identity.legacy_install_dirs(body_identity.soul_paths(extra=(config.DATA_DIR,)))
+        except Exception:
+            legacy = []
+        if not legacy:
+            return
+        message = (f"not installed for this body, but a pre-per-body install exists in {legacy[0]}; run "
+                   "scripts/chrome_companion_setup.py migrate (see docs/upgrading.md). Tools are not registered.")
+    else:
+        message = f"not available for this body ({code}); tools not registered: {exc}"
+    if message not in _ANNOUNCED:
+        _ANNOUNCED.add(message)
+        print(f"[CHROME COMPANION] {message}", flush=True)
+
+
 def register_chrome_companion_tools(registry, *, data_dir=None, hub=None, agent=None) -> bool:
     """Register the chrome_* tools on an OWNER registry. Returns False (and
     registers nothing, starts nothing) unless the companion is installed
-    for this data dir. The caller -- core/agent.py -- only calls this for
-    owner agents."""
+    for THIS BODY. The caller -- core/agent.py -- only calls this for owner
+    agents.
+
+    ``data_dir`` is the directory that holds ``chrome_companion/``. When it is
+    None (production) it is this body's companion root, resolved and identity-
+    checked by core.chrome_companion_hub.resolve_runtime_body(): the shared soul
+    is never a fallback, and a pre-per-body install left in the soul is not read
+    (the owner runs ``chrome_companion_setup.py migrate``)."""
+    body_summary = None
     if data_dir is None:
-        import config
-        data_dir = config.DATA_DIR
+        from core.chrome_companion_hub import resolve_runtime_body
+        try:
+            data_dir, body_summary = resolve_runtime_body()
+        except state.StateError as exc:
+            _announce_unavailable(exc)
+            return False
     try:
         installed = state.load_install(data_dir) is not None
     except state.StateError as exc:
@@ -273,7 +312,7 @@ def register_chrome_companion_tools(registry, *, data_dir=None, hub=None, agent=
     if not installed:
         return False
     if hub is None:
-        hub = ensure_hub_started(data_dir)
+        hub = ensure_hub_started(data_dir, body=body_summary) if body_summary else ensure_hub_started(data_dir)
 
     def chrome_status(**_):
         info = hub.status()

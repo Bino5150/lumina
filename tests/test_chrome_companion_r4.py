@@ -65,6 +65,10 @@ def world(tmp_path, monkeypatch):
     so any local user can replace it. Chrome's own dir is safe and private."""
     monkeypatch.delenv("CHROME_CONFIG_HOME", raising=False)
     monkeypatch.delenv("LUMINA_DATA_DIR", raising=False)
+    # `status` also looks for a pre-per-body install in the default Lumina data
+    # directories under $HOME: point HOME at nothing so a test never probes the
+    # real machine's companion state.
+    monkeypatch.setenv("HOME", str(tmp_path / "probe-home"))
     w = World()
     w.tmp = tmp_path
     w.config = tmp_path / "config"
@@ -166,30 +170,36 @@ def test_goblin_ar4_every_cli_command_refuses_the_replaceable_data_dir(world, co
     first: install/pair overwrote, unpair/uninstall deleted, status reported
     the unrelated dir's state."""
     _aim(world, world.unrelated)
-    code, out, err = _cli("--data-dir", str(world.link), *command)
+    code, out, err = _cli("--lineage", "dev", "--companion-root", str(world.link), *command)
     assert code == 1
     assert "writable by other users" in err
     assert "unrelated" not in out + err, "nothing about the link's target is disclosed"
     assert out == ""
 
 
-def test_cli_via_lumina_data_dir_env_is_checked_the_same_way(world, monkeypatch):
+def test_cli_via_companion_root_env_is_checked_the_same_way(world, monkeypatch):
     _aim(world, world.unrelated)
-    monkeypatch.setenv("LUMINA_DATA_DIR", str(world.link))
+    monkeypatch.setenv("LUMINA_COMPANION_ROOT", str(world.link))
     code, out, err = _cli("status")
     assert (code, out) == (1, "") and "writable by other users" in err
 
 
-def test_cli_missing_data_dir_is_still_reported_as_missing(world):
-    with pytest.raises(SystemExit, match="data dir does not exist"):
-        _cli("--data-dir", str(world.tmp / "no-such-dir"), "status")
+def test_cli_missing_companion_root_is_reported_truthfully_as_not_installed(world):
+    """A body with nothing installed is a normal state, not an error: status says
+    so (creating nothing) instead of failing -- that is what an owner needs to see
+    on a body that was never set up."""
+    missing = world.tmp / "no-such-dir"
+    code, out, _ = _cli("--lineage", "dev", "--companion-root", str(missing), "status")
+    status = json.loads(out)
+    assert code == 0 and status["installed"] is False and status["body"]["problem"] == "body_state_missing"
+    assert not missing.exists(), "status creates nothing"
 
 
 def test_cli_a_replaceable_link_to_nowhere_is_a_refusal_not_missing(world):
     """The refusal is decided on the chain, before existence: a hostile link
     whose target is gone must not be reported as merely missing."""
     _aim(world, world.tmp / "gone")
-    code, _, err = _cli("--data-dir", str(world.link), "status")
+    code, _, err = _cli("--lineage", "dev", "--companion-root", str(world.link), "status")
     assert code == 1 and "writable by other users" in err
 
 
@@ -208,21 +218,21 @@ def relocated(world):
 
 
 def test_relocated_data_dir_full_cli_cycle_through_the_link(world, relocated):
-    code, out, err = _cli("--data-dir", str(relocated), "install", "--extension-id", EXT_ID)
+    code, out, err = _cli("--lineage", "dev", "--companion-root", str(relocated), "install", "--extension-id", EXT_ID)
     assert code == 0, err
     manifest = json.loads((world.profile / "NativeMessagingHosts" / MANIFEST_NAME).read_text())
     launcher = relocated / "chrome_companion" / "native_host" / installer.LAUNCHER_FILENAME
     assert manifest["path"] == str(launcher), "the recorded path is the one the walk vetted, not a resolved one"
     assert os.path.samefile(launcher, world.intended / "chrome_companion" / "native_host" / installer.LAUNCHER_FILENAME)
     assert f"--config {relocated}/chrome_companion/native_host/host_config.json" in launcher.read_text()
-    assert _cli("--data-dir", str(relocated), "pair", state.format_instance_id(INSTANCE))[0] == 0
-    code, out, _ = _cli("--data-dir", str(relocated), "status")
+    assert _cli("--lineage", "dev", "--companion-root", str(relocated), "pair", state.format_instance_id(INSTANCE))[0] == 0
+    code, out, _ = _cli("--lineage", "dev", "--companion-root", str(relocated), "status")
     status = json.loads(out)
-    assert code == 0 and status["installed"] and status["data_dir"] == str(relocated)
+    assert code == 0 and status["installed"] and status["companion_root"] == str(relocated)
     assert status["paired_instance_fingerprint"] == state.instance_fingerprint(INSTANCE)
-    assert _cli("--data-dir", str(relocated), "unpair")[0] == 0
+    assert _cli("--lineage", "dev", "--companion-root", str(relocated), "unpair")[0] == 0
     assert state.load_pairing(world.intended) is None
-    code, out, _ = _cli("--data-dir", str(relocated), "uninstall")
+    code, out, _ = _cli("--lineage", "dev", "--companion-root", str(relocated), "uninstall")
     assert code == 0 and str(world.profile / "NativeMessagingHosts" / MANIFEST_NAME) in out
     assert state.load_install(world.intended) is None
 

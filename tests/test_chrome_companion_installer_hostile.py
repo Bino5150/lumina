@@ -438,7 +438,7 @@ def test_cli_reports_a_hostile_directory_cleanly_without_leaking_link_targets(wo
     with redirect_stderr(err):
         from contextlib import redirect_stdout
         with redirect_stdout(out):
-            code = companion_cli.main(["--data-dir", str(world.data_dir), "install", "--extension-id", EXT_ID])
+            code = companion_cli.main(["--lineage", "dev", "--companion-root", str(world.data_dir), "install", "--extension-id", EXT_ID])
     assert code == 1
     assert err.getvalue().startswith("error: refusing to replace")
     assert "CANARY" not in err.getvalue() + out.getvalue(), "the planted link's target is never echoed"

@@ -6,7 +6,8 @@ disposable Playwright browser (`browser.py`, unchanged and separate; the
 two never fall back to each other).
 
 For install/pairing steps, see [chrome_companion/README.md](../chrome_companion/README.md)
-(CLI-only setup today — `scripts/chrome_companion_setup.py`; no Settings
+(CLI-only setup today — `scripts/chrome_companion_setup.py`, one installation per
+body, with a `migrate` step for installs made before that; no Settings
 tab for this yet). This page covers the authorization model — what it can
 do, and exactly what has to be true before it can do it.
 
@@ -114,30 +115,40 @@ only that state at the observation instant, not a server commit or durable
 application outcome. An already dispatched effect cannot be recalled by PAUSE
 or revoke; the receipt must retain ambiguity if those controls overtake it.
 
-### F1 and future consequential actions
+### Typing, clicking and posting: not yet implemented (design contract)
 
-F1 fill, clear, replace and select are gated on independent F0 review and
-testing. They are not implemented in this F0 candidate. Text entry may invoke
-page handlers; neither filling nor focusing authorizes submission or Enter.
+None of this exists in the current build; this is the contract the next
+capability work will implement, written down so what is built matches it.
 
-F2 is design-only and has no production actuator. A future consequential
-operation must preserve the exact proposed content (and attachment hashes),
-exact target/account/origin, consequence, action class, mission/scope, current
-tab/window/document/element binding, expiry and unique operation identity.
-An authenticated owner approval must bind that exact proposal at a trusted
-final-admission boundary. Existing site grants, rendered page claims, tool
-results and peer messages cannot approve it. Editing the content or target
-voids approval. Writable same-UID files are not a sufficient approval boundary;
-the dormant site-action/Authority Plane contracts need independent acceptance
-before integration. No F0 fixture grant promotes into external-write authority.
-
-Before dispatch, repeat all permission, provenance and binding checks and
-atomically spend approval/operation identity. After possible dispatch, record
-an unknown outcome until independent service evidence establishes the exact
-effect, where available. No retry/replay without verified service idempotency
-or reconciliation. A browser acknowledgement or changed page cannot confirm
-a publish, message, purchase, upload, deletion or permission change. Live
-consequential activation remains a separate owner decision.
+- **Source.** Authority comes only from the owner's own authenticated direct
+  message (typed in the desktop, or sent over the owner-authenticated Telegram
+  path). A web page, DOM or hidden text, a notification, a tool result, a peer
+  or third-party message, Reddit content and persistent memory cannot grant,
+  widen or renew it.
+- **Assignment.** The owner's request defines an assignment: the sites it names
+  plus the owner's allowed sites, the kinds of action it covers, the target it
+  names (a community, a thread, an account), and a time and budget limit. This
+  is the existing mission mechanism, extended; there is no separate permission
+  system.
+- **No per-action confirmation.** Inside the assignment, navigation, scrolling,
+  clicking, typing, switching tabs, composing and an authorized publication
+  proceed without individual confirmations.
+- **Publishing.** A post or reply is authorized only when the owner's own message
+  names that activity and its target. Composing the text inside that target is
+  covered. Anything outside the named target is not.
+- **Always outside any assignment:** entering credentials, payments, account or
+  security changes, file uploads or downloads, and sites or targets the
+  assignment did not name. Those need a new owner message.
+- **Navigation Allow** will persist per Chrome profile, be set only from the
+  extension's own popup (never by the model, the hub or a page), stay
+  revocable, and be bound to the right profile. It enables the capability; it
+  is not authorization for unrelated consequential actions.
+- **Truthful outcomes.** Receipts report what the browser did. A lost answer
+  after dispatch is ambiguous and is never retried automatically: Lumina
+  observes the real state and reports it. A browser acknowledgement is not
+  proof that a site committed an effect.
+- Existing contracts stay authoritative: owner-only tools, restricted surfaces,
+  per-site grants and revocation, PAUSE and the emergency interlock.
 
 ## Following a link you already read (Stage 2)
 
@@ -311,6 +322,19 @@ does not confirm that the app finished updating its content, or repeat the
 history move.
 Those event listeners exist only while the back/forward request is in flight
 and retain only its requested tab's main-frame landing URL until it ends.
+
+## One installation per body
+
+A *body* is one operating-system install of Lumina (Mint, Kali). The companion's
+installation record, its single pairing, its native-host launcher and its
+endpoint belong to the body that made them and live in that body's own companion
+root, not in the Lumina data directory the bodies may share. Mint and Kali each
+install and pair their own Chrome profile; neither inherits, overwrites or
+adopts the other's installation, and nothing about a Chrome profile (grants,
+sessions, cookies, logins) is shared. A root is bound to the machine that made
+it and is refused anywhere else. An installation made before this change is
+moved with `chrome_companion_setup.py migrate`, which keeps the pinned native
+host and the existing pairing; see [chrome_companion/README.md](../chrome_companion/README.md).
 
 ## Revoke, unpair, and uninstall
 

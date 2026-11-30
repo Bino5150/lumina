@@ -61,8 +61,7 @@ import config
 import core.secrets as secrets_module
 import tools.chrome_companion as chrome_companion_tools
 import tools.toolmaker as toolmaker
-from chrome_companion import state as chrome_state
-from chrome_companion_testkit import EXT_ID
+from chrome_companion_bodykit import runtime_body_root
 from core import persistence
 from core.agent import LuminaAgent
 from core.tool_profiles import OWNER_ONLY_TOOLS, TOOL_TIERS
@@ -89,7 +88,7 @@ NEWLY_CLASSIFIED_NON_OWNER = {
 
 
 @pytest.fixture
-def maximal_registry(tmp_path, monkeypatch):
+def maximal_registry(tmp_path, tmp_path_factory, monkeypatch):
     """Construct the largest deterministic production tool universe: owner
     session, both feature flags on, Browser Companion installed+paired
     (chrome_* tools only register when tools/chrome_companion.state's
@@ -108,10 +107,8 @@ def maximal_registry(tmp_path, monkeypatch):
     # Registration only ever captures `hub` in closures for later dispatch
     # -- no method is called on it at registration time -- so a bare
     # placeholder is sufficient here; no tool in this file is invoked.
-    monkeypatch.setattr(chrome_companion_tools, "ensure_hub_started", lambda data_dir=None: object())
-    chrome_state.save_install(
-        str(tmp_path), extension_id=EXT_ID, socket_path=str(tmp_path / "hub.sock")
-    )
+    monkeypatch.setattr(chrome_companion_tools, "ensure_hub_started", lambda data_dir=None, **_kw: object())
+    runtime_body_root(monkeypatch, tmp_path_factory.mktemp("companion-root"), socket_path=str(tmp_path / "hub.sock"))
 
     agent = LuminaAgent(owner=True, channel_id="tier-completeness-01", backend="llamacpp")
     register_get_weather_tool(agent.registry)

@@ -352,8 +352,12 @@ class _Connection:
 
 
 class ChromeCompanionHub:
-    def __init__(self, data_dir, *, recorder_fn=None, peer_uid_fn=None):
+    def __init__(self, data_dir, *, recorder_fn=None, peer_uid_fn=None, body=None):
+        # ``data_dir`` is the directory that holds ``chrome_companion/``. In
+        # production that is this body's companion root, never the shared soul
+        # (MULTIVERSAL-01 Slice A); tests pass their own temporary directory.
         self.data_dir = str(data_dir)
+        self.body = dict(body) if body else None  # {lineage, body_fp, os_id}: which body this hub serves
         self._recorder_fn = recorder_fn or _default_recorder
         self._peer_uid = peer_uid_fn or _default_peer_uid
         self._lock = threading.Lock()
@@ -899,6 +903,7 @@ class ChromeCompanionHub:
             conn = self._current
             last_disconnect, last_reject = self._last_disconnect, self._last_reject
         return {
+            **({"body": self.body} if self.body else {}),
             "installed": install is not None,
             "state_error": state_error,
             "paired_instance": state.instance_fingerprint(pairing.instance_id) if pairing else None,
@@ -928,23 +933,39 @@ _hub: ChromeCompanionHub | None = None
 _hub_lock = threading.Lock()
 
 
-def get_hub(data_dir=None) -> ChromeCompanionHub:
+def resolve_runtime_body() -> tuple[str, dict]:
+    """``(companion root, body summary)`` for THIS Lumina process, or a
+    ``body.BodyError`` (a ``state.StateError``) saying truthfully why this body
+    has no usable companion. The lineage is the installation's own profile
+    (``data_directory.DEFAULT_PROFILE``); the root is ``LUMINA_COMPANION_ROOT`` or
+    the per-lineage default. The shared data directory (the soul) is NEVER a
+    fallback and is refused as a root."""
+    import config
+    import data_directory
+    from chrome_companion import body as body_identity
+    lineage = data_directory.DEFAULT_PROFILE
+    root = body_identity.resolve_root(lineage=lineage)
+    body_identity.refuse_soul_overlap(root, body_identity.soul_paths(extra=(config.DATA_DIR,)))
+    ident = body_identity.verify_root(root, lineage=lineage)
+    return str(root), {"lineage": ident.lineage, "body_fp": ident.body_fp, "os_id": ident.os_id}
+
+
+def get_hub(data_dir=None, *, body=None) -> ChromeCompanionHub:
     global _hub
     with _hub_lock:
         if _hub is None:
             if data_dir is None:
-                import config
-                data_dir = config.DATA_DIR
-            _hub = ChromeCompanionHub(data_dir)
+                data_dir, body = resolve_runtime_body()
+            _hub = ChromeCompanionHub(data_dir, body=body)
             atexit.register(_hub.stop)
         return _hub
 
 
-def ensure_hub_started(data_dir=None) -> ChromeCompanionHub:
+def ensure_hub_started(data_dir=None, **kwargs) -> ChromeCompanionHub:
     """Start the process hub if needed. Start failures are recorded on the
     hub (surfaced by chrome_status and every tool error), never raised into
     agent construction."""
-    hub = get_hub(data_dir)
+    hub = get_hub(data_dir, **kwargs)
     if not hub.listening:
         try:
             hub.start()

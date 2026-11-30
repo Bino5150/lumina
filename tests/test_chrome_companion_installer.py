@@ -155,11 +155,11 @@ def test_uninstall_only_removes_our_own_manifest(fake_home, data_dir, monkeypatc
         assert state.load_install(data_dir) is None
 
 
-def test_cli_requires_an_explicit_data_dir(monkeypatch):
-    monkeypatch.delenv("LUMINA_DATA_DIR", raising=False)
+def test_cli_requires_an_explicit_companion_root(monkeypatch):
+    monkeypatch.delenv("LUMINA_COMPANION_ROOT", raising=False)
     with pytest.raises(SystemExit) as exc:
         companion_cli.main(["status"])
-    assert "--data-dir is required" in str(exc.value)
+    assert "--companion-root is required" in str(exc.value)
 
 
 def test_cli_install_pair_status_round_trip(fake_home, data_dir, monkeypatch):
@@ -167,10 +167,10 @@ def test_cli_install_pair_status_round_trip(fake_home, data_dir, monkeypatch):
         monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
         buf = io.StringIO()
         with redirect_stdout(buf):
-            assert companion_cli.main(["--data-dir", str(data_dir), "install", "--extension-id", EXT_ID]) == 0
-            assert companion_cli.main(["--data-dir", str(data_dir), "pair",
+            assert companion_cli.main(["--lineage", "dev", "--companion-root", str(data_dir), "install", "--extension-id", EXT_ID]) == 0
+            assert companion_cli.main(["--lineage", "dev", "--companion-root", str(data_dir), "pair",
                                        state.format_instance_id(INSTANCE)]) == 0
-            assert companion_cli.main(["--data-dir", str(data_dir), "status"]) == 0
+            assert companion_cli.main(["--lineage", "dev", "--companion-root", str(data_dir), "status"]) == 0
         status = json.loads(buf.getvalue()[buf.getvalue().index("{"):])
         assert status["installed"] and status["paired_instance_fingerprint"] == state.instance_fingerprint(INSTANCE)
         assert INSTANCE not in buf.getvalue().split("Paired Chrome instance")[0]
@@ -178,7 +178,7 @@ def test_cli_install_pair_status_round_trip(fake_home, data_dir, monkeypatch):
 
 def test_cli_pair_before_install_is_refused(data_dir):
     with pytest.raises(SystemExit) as exc:
-        companion_cli.main(["--data-dir", str(data_dir), "pair", INSTANCE])
+        companion_cli.main(["--lineage", "dev", "--companion-root", str(data_dir), "pair", INSTANCE])
     assert "run install first" in str(exc.value)
 
 

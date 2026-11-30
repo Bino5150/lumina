@@ -15,6 +15,7 @@ import core.secrets as secrets_module
 import tools.chrome_companion as chrome_tools
 import tools.toolmaker as toolmaker
 from chrome_companion import protocol, state
+from chrome_companion_bodykit import runtime_body_root
 from chrome_companion_testkit import CANARY, EXT_ID, INSTANCE, observed, tab
 from core import persistence
 from core.agent import FINISH_TOOL_WORK_NAME, LuminaAgent
@@ -113,12 +114,13 @@ def test_owner_only_on_the_profile_axis():
 
 
 @pytest.fixture
-def isolated_agent(tmp_path, monkeypatch, installed):
+def isolated_agent(tmp_path, tmp_path_factory, monkeypatch, installed):
     monkeypatch.setattr(persistence, "PREFS_PATH", str(tmp_path / "prefs.json"))
     monkeypatch.setattr(secrets_module, "SECRETS_PATH", str(tmp_path / "credentials.json"))
     monkeypatch.setattr(toolmaker, "AUDIT_LOG_PATH", str(tmp_path / "tool_audit.log"))
     monkeypatch.setattr(config, "DATA_DIR", str(installed))
-    monkeypatch.setattr(chrome_tools, "ensure_hub_started", lambda data_dir=None: FakeHub())
+    runtime_body_root(monkeypatch, tmp_path_factory.mktemp("companion-root"), socket_path=str(tmp_path / "hub.sock"))
+    monkeypatch.setattr(chrome_tools, "ensure_hub_started", lambda data_dir=None, **_kw: FakeHub())
 
 
 def test_real_agents_register_chrome_tools_for_owner_only(isolated_agent):

@@ -21,8 +21,7 @@ import config
 import core.secrets as secrets_module
 import tools.chrome_companion as chrome_companion_tools
 import tools.toolmaker as toolmaker
-from chrome_companion import state as chrome_state
-from chrome_companion_testkit import EXT_ID
+from chrome_companion_bodykit import runtime_body_root
 from core import persistence
 from core.agent import LuminaAgent
 from tools.get_weather import register_get_weather_tool
@@ -39,7 +38,7 @@ _NON_TOOL_BACKTICKED_TERMS = {
 
 
 @pytest.fixture
-def maximal_registry(tmp_path, monkeypatch):
+def maximal_registry(tmp_path, tmp_path_factory, monkeypatch):
     """Same construction as test_tool_tier_completeness_01.maximal_registry
     -- see that file's docstring for why each piece is here."""
     monkeypatch.setattr(persistence, "PREFS_PATH", str(tmp_path / "prefs.json"))
@@ -48,10 +47,8 @@ def maximal_registry(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SUBAGENTS_ENABLED", True)
     monkeypatch.setattr(config, "BACKGROUND_TASKS_ENABLED", True)
     monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(chrome_companion_tools, "ensure_hub_started", lambda data_dir=None: object())
-    chrome_state.save_install(
-        str(tmp_path), extension_id=EXT_ID, socket_path=str(tmp_path / "hub.sock")
-    )
+    monkeypatch.setattr(chrome_companion_tools, "ensure_hub_started", lambda data_dir=None, **_kw: object())
+    runtime_body_root(monkeypatch, tmp_path_factory.mktemp("companion-root"), socket_path=str(tmp_path / "hub.sock"))
 
     agent = LuminaAgent(owner=True, channel_id="docs-tool-catalog-sync", backend="llamacpp")
     register_get_weather_tool(agent.registry)
