@@ -3,6 +3,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtCore import Qt, QTimer, Signal
 
 import os, sys
+from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import config
 from core import persistence, wire_seat_gate
@@ -28,6 +29,7 @@ class CommunicationsTab(QWidget):
         self.agent = agent
         self.c = c
         self._prefs = persistence.load()
+        self._wire_autonomy_connection = None
         self._build()
 
     def _wlbl(self, text: str) -> QLabel:
@@ -420,9 +422,33 @@ class CommunicationsTab(QWidget):
         self._refresh_wire_wake_status()
         self._refresh_wire_autonomy_status()
 
+    def set_wire_autonomy_connection_status(self, status) -> None:
+        """GUI-thread display of the consumer's immutable runtime evidence."""
+        if status == self._wire_autonomy_connection:
+            return
+        self._wire_autonomy_connection = status
+        self._refresh_wire_autonomy_status()
+
     def _refresh_wire_autonomy_status(self) -> None:
+        self.wire_autonomy_status.setToolTip("")
         if bool(self._prefs.get("wire_autonomy", False)):
-            self.wire_autonomy_status.setText("Wire conversations: ON")
+            status = self._wire_autonomy_connection
+            text = "Wire conversations: ON"
+            if status is not None:
+                text += f" — connection {status.state}"
+                if status.state == "degraded":
+                    text += ": check relay deployment / seat credentials (automatic re-check)"
+                def when(value):
+                    return datetime.fromtimestamp(value).astimezone().isoformat(timespec="seconds") if value is not None else "none"
+                self.wire_autonomy_status.setToolTip(
+                    f"{status.detail}\nRejections: {status.rejections}; "
+                    f"last rejection: {when(status.last_rejection_at)}; "
+                    f"next check: {when(status.next_retry_at)}; recovered: {when(status.recovered_at)}\n"
+                    f"Last probe: {when(status.last_probe_at)}; {status.last_probe_error or 'no error'}\n"
+                    f"Attention check deferred: {status.check_deferred or 'no'}"
+                )
+            self.wire_autonomy_status.setText(text)
+            self.wire_autonomy_status.setWordWrap(True)
             self.wire_autonomy_toggle.setText("Turn off")
             self.wire_autonomy_toggle.setEnabled(True)
         elif not self._wire_seat_refused(self.wire_autonomy_status, self.wire_autonomy_toggle):

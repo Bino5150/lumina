@@ -760,6 +760,7 @@ class LuminaWindow(QMainWindow):
         QTimer.singleShot(600, self._check_connection)
         self._telemetry_timer = QTimer(self)
         self._telemetry_timer.timeout.connect(self._refresh_operator_telemetry)
+        self._telemetry_timer.timeout.connect(self._refresh_wire_autonomy_connection_status)
         self._telemetry_timer.start(1000)
         QTimer.singleShot(0, lambda: self._refresh_operator_telemetry(refresh_context=True))
         self._refresh_emergency_control()
@@ -862,6 +863,13 @@ class LuminaWindow(QMainWindow):
         """Idle gate for the consumer thread: the GUI agent is mid-turn."""
         worker = getattr(self, "worker", None)
         return worker is not None and worker.isRunning()
+
+    def _refresh_wire_autonomy_connection_status(self) -> None:
+        """Display only: connection degradation never controls ordinary notices."""
+        autonomy = getattr(self, "_wire_autonomy", None)
+        self.settings_panel.comms_tab.set_wire_autonomy_connection_status(
+            autonomy.connection_status if autonomy is not None else None
+        )
 
     def _start_wire_autonomy(self, *, fresh: bool) -> None:
         if self._wire_autonomy is not None:

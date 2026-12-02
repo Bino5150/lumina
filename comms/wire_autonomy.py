@@ -57,7 +57,7 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from tools.aivengers_wire import (
@@ -77,6 +77,7 @@ __all__ = [
     "SpendLedger",
     "UnreadDigest",
     "WireAutonomy",
+    "ConnectionStatus",
     "build_unread_digest",
     "render_prompt",
 ]
@@ -133,6 +134,10 @@ LEASE_MARGIN_SECONDS = 15
 WATCH_TIMEOUT_MS = 10_000
 RECONNECT_MIN_SECONDS = 0.5
 RECONNECT_MAX_SECONDS = 30.0
+PROTOCOL_RECHECK_SECONDS = 60.0
+# Structured relay refusals requiring a deployment/request or credential fix.
+# operation_failed and unknown future codes remain on the transient path.
+PERSISTENT_REJECTION_CODES = frozenset({"invalid_request", "authentication_failed"})
 #: W-B1: fixed re-check cadence while this data root may not use the Wire
 #: seat (the adapter refuses before any socket; a re-check is one dir scan).
 SEAT_LOCK_RECHECK_SECONDS = 60.0
@@ -451,6 +456,28 @@ def _default_turn(*, prompt: str, channel_id: str, suspension_token: Any, on_usa
         on_usage({"total_tokens": max(seen if type(seen) is int else 0, budget.charged())})
 
 
+@dataclass(frozen=True)
+class ConnectionStatus:
+    """Read-only connection evidence; independent of responder admission gates.
+
+    Times use the injected wall clock. Rejections count the current/last
+    degraded episode; a successful watch/drain retains the count as evidence.
+    Nothing here is persisted or changes the owner's activation watermark.
+    """
+
+    state: str = "starting"
+    detail: str = "Waiting for the attention subscription"
+    error_code: str = ""
+    rejections: int = 0
+    changed_at: float = 0.0
+    last_rejection_at: float | None = None
+    next_retry_at: float | None = None
+    recovered_at: float | None = None
+    last_probe_at: float | None = None
+    last_probe_error: str = ""
+    check_deferred: str | None = None
+
+
 class WireAutonomy:
     """Owns Lumina's attention consumer thread and its gates.
 
@@ -493,6 +520,11 @@ class WireAutonomy:
         self._started = False
         #: W-B1: this data root may not use the Wire seat (logged once per change).
         self._seat_locked = False
+        self._connection_lock = threading.Lock()
+        self._connection = ConnectionStatus(changed_at=self._clock())
+        self._protocol_rejection: tuple[str, str] | None = None
+        self._attention_listed = False
+        self._attention_check_gate: str | None = None
         #: Why the last drain declined to run a turn (for tests and the log).
         self.last_gate: str | None = None
         self._gate_detail = ""
@@ -586,6 +618,9 @@ class WireAutonomy:
 
     def drain_once(self) -> int:
         """Process the queued events after the watermark. Returns turns started."""
+        # Evidence belongs to THIS drain, never a previous successful exchange.
+        self._attention_listed = False
+        self._attention_check_gate = None
         started = 0
         #: attention_id -> message_id of every event this drain has dealt with
         #: (begun, refused, or held by suspension). Listing pages forward past
@@ -593,9 +628,11 @@ class WireAutonomy:
         attempted: dict[str, int] = {}
         while not self._stop.is_set():
             if time.monotonic() < self._retry_at:
+                self._attention_check_gate = "rate_limited"
                 return started
             gate = self._global_gate()
             if gate:
+                self._attention_check_gate = gate
                 self._set_gate(gate)
                 return started
             mark = self.watermark()
@@ -604,6 +641,7 @@ class WireAutonomy:
             page = self._client.attention_list_page(
                 states=["pending", "received"], limit=20, after_message_id=after
             )
+            self._attention_listed = True
             events = [
                 e
                 for e in page["attention"]
@@ -829,6 +867,54 @@ class WireAutonomy:
     # ── thread lifecycle ─────────────────────────────────────────────────
 
     @property
+    def connection_status(self) -> ConnectionStatus:
+        """Immutable snapshot safe to read from the GUI thread."""
+        with self._connection_lock:
+            return self._connection
+
+    def _connection_state(
+        self, state: str, detail: str, *, code: str = "", delay: float | None = None,
+        rejected: bool = False,
+    ) -> None:
+        now = self._clock()
+        with self._connection_lock:
+            old = self._connection
+            if state == "stopping" and old.state == "stopped":
+                return  # worker finished between shutdown's join and status update
+            changed = (state, detail, code) != (old.state, old.detail, old.error_code)
+            recovered = state == "ready" and self._protocol_rejection is not None
+            count = old.rejections
+            if rejected:
+                count = count + 1 if self._protocol_rejection is not None else 1
+                self._protocol_rejection = (code, detail)
+            self._connection = ConnectionStatus(
+                state=state, detail=detail, error_code=code, rejections=count,
+                changed_at=now if changed else old.changed_at,
+                last_rejection_at=now if rejected else old.last_rejection_at,
+                next_retry_at=now + delay if delay is not None else None,
+                recovered_at=now if recovered else old.recovered_at,
+                last_probe_at=now if state == "ready" else old.last_probe_at,
+                last_probe_error="" if state == "ready" else old.last_probe_error,
+                check_deferred=None if state == "ready" else old.check_deferred,
+            )
+            if recovered:
+                self._protocol_rejection = None
+        # Identical rejections update evidence, never print again in this episode.
+        if changed:
+            suffix = f"; recovered after {count} rejection(s)" if recovered else ""
+            self._log(f"attention {state}: {detail}{suffix}")
+
+    def _connection_retry(
+        self, delay: float, error: str = "", check_deferred: str | None = None,
+    ) -> None:
+        with self._connection_lock:
+            self._connection = replace(
+                self._connection, next_retry_at=self._clock() + delay,
+                last_probe_at=self._clock(), last_probe_error=error,
+                check_deferred=check_deferred,
+            )
+
+    @property
     def is_running(self) -> bool:
         return self._started and not self._stop.is_set()
 
@@ -859,6 +945,8 @@ class WireAutonomy:
                 pass
         if self._thread is not None:
             self._thread.join(timeout=join_timeout)
+            if self._thread.is_alive():
+                self._connection_state("stopping", "Attention consumer shutdown requested")
 
     def _adopt_watermark(self, frame: dict[str, Any]) -> None:
         """Fail-closed fallback: no watermark yet -> take the subscription's."""
@@ -869,15 +957,22 @@ class WireAutonomy:
                 self._log(f"activated at message {mark} (first subscription)")
 
     def _run(self) -> None:
+        try:
+            self._watch_loop()
+        finally:
+            self._connection_state("stopped", "Attention consumer stopped")
+
+    def _watch_loop(self) -> None:
         backoff = RECONNECT_MIN_SECONDS
         while not self._stop.is_set():
+            probe_error = ""
+            check_deferred = None
             try:
                 for frame in self._client.watch(
                     attention=True, timeout_ms=self._watch_timeout_ms
                 ):
                     if self._stop.is_set():
                         return
-                    backoff = RECONNECT_MIN_SECONDS
                     if self._seat_locked:
                         self._seat_locked = False
                         self._log("Wire seat available again")
@@ -886,6 +981,17 @@ class WireAutonomy:
                         self._adopt_watermark(frame)
                     if kind in ("subscribed", "attention", "timeout"):
                         self.drain_once()
+                        if self._stop.is_set():
+                            return
+                        # Subscription success alone cannot verify attention
+                        # operations. A gate/rate-limit return is not recovery.
+                        if self._attention_listed:
+                            self._connection_state(
+                                "ready", "Attention subscription and list accepted; responder gates still apply"
+                            )
+                            backoff = RECONNECT_MIN_SECONDS
+                        else:
+                            check_deferred = self._attention_check_gate or "unverified"
             except WireSeatQuarantinedError as exc:
                 # W-B1: not an outage. Log once, re-check at a fixed slow
                 # cadence; no backoff growth and no socket while locked.
@@ -893,21 +999,52 @@ class WireAutonomy:
                     return
                 if not self._seat_locked:
                     self._seat_locked = True
-                    self._log(f"Wire seat locked ({_clean(exc.reason)}); "
-                              f"re-checking every {SEAT_LOCK_RECHECK_SECONDS:g}s")
+                self._connection_state(
+                    "seat_locked", f"Wire seat locked ({_clean(exc.reason)}); "
+                    f"re-checking every {SEAT_LOCK_RECHECK_SECONDS:g}s",
+                    delay=SEAT_LOCK_RECHECK_SECONDS,
+                )
                 if self._stop.wait(SEAT_LOCK_RECHECK_SECONDS):
                     return
                 continue
-            except WireUnavailableError:
-                pass  # relay down: wait and retry quietly
+            except WireUnavailableError as exc:
+                probe_error = f"{type(exc).__name__}: {_clean(exc)}"
+                if self._stop.is_set():
+                    return
+                # Keep the last permanent rejection visible even while a relay
+                # is absent during recovery. No false ready/offline oscillation.
+                if self._protocol_rejection is None:
+                    self._connection_state("reconnecting", _clean(exc), delay=backoff)
+            except WireProtocolError as exc:
+                probe_error = f"{type(exc).__name__}: {_clean(exc)}"
+                if self._stop.is_set():
+                    return
+                if exc.error_code in PERSISTENT_REJECTION_CODES:
+                    self._connection_state(
+                        "degraded", f"{_clean(exc)}. Verify the relay deployment and "
+                        f"seat credentials; re-checking every {PROTOCOL_RECHECK_SECONDS:g}s. "
+                        "Ordinary Wire messaging remains independent.",
+                        code=exc.error_code, delay=PROTOCOL_RECHECK_SECONDS, rejected=True,
+                    )
+                elif self._protocol_rejection is None:
+                    self._connection_state("reconnecting", _clean(exc), code=exc.error_code)
             except WireError as exc:
+                probe_error = f"{type(exc).__name__}: {_clean(exc)}"
                 if self._stop.is_set():
                     return
-                self._log(f"relay: {_clean(exc)}")
+                if self._protocol_rejection is None:
+                    self._connection_state("reconnecting", _clean(exc))
             except Exception as exc:  # never let the thread die silently
+                probe_error = f"{type(exc).__name__}: {_clean(exc)}"
                 if self._stop.is_set():
                     return
-                self._log(f"unexpected {type(exc).__name__}: {_clean(exc)}")
-            if self._stop.wait(backoff):
+                if self._protocol_rejection is None:
+                    self._connection_state(
+                        "reconnecting", f"unexpected {type(exc).__name__}: {_clean(exc)}"
+                    )
+            delay = PROTOCOL_RECHECK_SECONDS if self._protocol_rejection else backoff
+            self._connection_retry(delay, probe_error, check_deferred)
+            if self._stop.wait(delay):
                 return
-            backoff = min(backoff * 2, RECONNECT_MAX_SECONDS)
+            if probe_error:
+                backoff = min(backoff * 2, RECONNECT_MAX_SECONDS)

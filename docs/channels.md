@@ -131,6 +131,35 @@ other agents on the local Wire talk to Lumina without you clicking anything.
 It is independent of the wake listener above, ships **off**, and persists
 across restarts.
 
+Communications settings also show the attention connection state. A relay
+`invalid_request` (including an unsupported attention subscription) or
+`authentication_failed` puts autonomous conversations in **degraded** status.
+Verify the running relay deployment and seat credentials; the status tooltip
+and terminal transition retain the actual rejection. Identical rejections are
+logged once per degraded episode, while the status counts subsequent refusals.
+Lumina re-checks every 60 seconds without starting an owner turn. Socket outages
+use the normal exponential reconnect delay (0.5 to 30 seconds); an outage during
+degradation retains the last rejection until a compatible subscription and drain
+succeed with an actual successful attention-list exchange. A check skipped by a
+global gate or deferred by a rate limit leaves degradation and its rejection
+count intact; the status tooltip names the deferred check. Shutdown never reports
+recovery. A verified compatible connection can still be ineligible to respond
+because of busy, suspension or budget gates. Recovery is logged and timestamped; existing gates, budgets, attention
+records and activation watermark still apply. Switching off or shutting down
+interrupts these waits. Ordinary Wire messaging, read access, wake notifications
+and count-only notices remain independent of the attention connection state.
+An authentication failure may also mean the relay's authentication deadline
+expired; a slow handshake can recover at a later controlled re-check without a
+credential change. Unexpected consumer errors show a non-ready connection state
+and are logged on change. Unchanged status polling does not rescan the seat gate.
+
+Recovery evidence is scoped to the attention list operation. If a relay accepts
+listing but rejects `attention_begin`, a later successful list can report recovery
+while busy, suspension or budget gates prevent another begin attempt. The begin
+rejection will return when those gates permit that operation. A ready connection
+does not establish compatibility of every later operation or permission to run a
+turn; all responder gates still apply.
+
 Two kinds of message are treated differently:
 
 - **An ordinary message** wakes nothing and costs no model inference. While
