@@ -8,9 +8,21 @@ from typing import Callable, Optional
 
 import config
 import core.coding_checkpoint as checkpoint_store
+from core.cancel_scope import child_of
 from core.project_context import ProjectContext
 from core.task_queue import submit_task, schedule_task, get_task_result
 from tools.subagent import spawn_subagent, resolve_dispatch_project_context
+
+
+def _depth_refusal(parent_depth: int) -> Optional[str]:
+    """Slice A: the subagent depth limit is monotonic across EVERY dispatch
+    path. Background and scheduled dispatch used to call spawn_subagent()
+    without the dispatcher's depth, so a child of a depth-N agent was built at
+    depth 1 -- the limit silently reset. Refused here, before anything is
+    enqueued, with the same text spawn_subagent()'s own backstop uses."""
+    if parent_depth >= config.MAX_SUBAGENT_DEPTH:
+        return f"Max subagent depth ({config.MAX_SUBAGENT_DEPTH}) reached."
+    return None
 
 
 def run_background_subagent(task: str, persona: str = None,
@@ -20,7 +32,9 @@ def run_background_subagent(task: str, persona: str = None,
                              _project_context: Optional[ProjectContext] = None,
                              _worktree_resolver: Optional[
                                  Callable[[str], ProjectContext]
-                             ] = None) -> dict:
+                             ] = None,
+                             _parent_depth: int = 0,
+                             _cancel_event=None) -> dict:
     """Dispatches a subagent to run in the background. Returns
     {"task_id": str} immediately -- does not block. Same owner=False,
     explicit-tools-only contract as spawn_subagent(), inherited for free
@@ -51,7 +65,22 @@ def run_background_subagent(task: str, persona: str = None,
     deliberately not threaded into the queued spawn_subagent() call below, so
     there is nothing left to re-resolve against by then). See
     tools/subagent.py's spawn_subagent() docstring for why re-deriving from an
-    already-verified root is safe."""
+    already-verified root is safe.
+
+    Slice A: _parent_depth is the DISPATCHING agent's own subagent depth
+    (internal; never in the tool schema). The child is built at depth
+    _parent_depth + 1 exactly as on the synchronous path, and a dispatcher
+    already at the limit is refused before anything is queued.
+
+    _cancel_event is the cancel signal of the foreground turn that is
+    dispatching this task (internal). The task gets its own node under it
+    (core.cancel_scope.child_of): a /stop of THAT turn, while this task is
+    still running, reaches it. A task dispatched in an earlier, finished turn,
+    or with no turn at all (/btw, headless), is linked to nothing and is not
+    touched by a later foreground stop. None -> no link."""
+    refusal = _depth_refusal(_parent_depth)
+    if refusal is not None:
+        return {"task_id": None, "error": refusal}
     try:
         resolved_context = resolve_dispatch_project_context(
             project, _project_context, worktree_id, _worktree_resolver,
@@ -67,8 +96,10 @@ def run_background_subagent(task: str, persona: str = None,
 
     task_id = submit_task(spawn_subagent, task, persona=persona,
                            backend=backend, tools_enabled=tools_enabled,
+                           _parent_depth=_parent_depth,
                            _project_context=resolved_context,
-                           _review_target_grant=review_target_grant)
+                           _review_target_grant=review_target_grant,
+                           _cancel_event=child_of(_cancel_event))
     return {"task_id": task_id}
 
 
@@ -85,10 +116,20 @@ def schedule_background_subagent(task: str, run_at: float, persona: str = None,
                                   backend: str = None, tools_enabled: list = None,
                                   project: str = None,
                                   worktree_id: str = None,
-                                  _project_context: Optional[ProjectContext] = None) -> dict:
+                                  _project_context: Optional[ProjectContext] = None,
+                                  _parent_depth: int = 0) -> dict:
     """Same as run_background_subagent but fires at run_at (unix timestamp)
     instead of immediately -- the scheduled/cron half of the same
     abstraction.
+
+    Slice A: _parent_depth is the SCHEDULING agent's depth, carried exactly as
+    in run_background_subagent (the child fires at _parent_depth + 1; a
+    scheduler already at the limit is refused up front). A scheduled task takes
+    NO cancel link: it is independent of the turn that created it, so a
+    foreground /stop never cancels it -- an unfired one is cancelled with
+    cancel_task() / the Scheduled Tasks tab, a global stop still drains it. A
+    run_at that is not a finite number is refused with a structured error
+    instead of being pushed onto the shared heap.
 
     project / _project_context resolved to an immutable ProjectContext HERE,
     at schedule time, exactly like run_background_subagent() above -- NOT
@@ -105,14 +146,21 @@ def schedule_background_subagent(task: str, run_at: float, persona: str = None,
             "task_id": None,
             "error": "scheduled worktree dispatch is unsupported",
         }
+    refusal = _depth_refusal(_parent_depth)
+    if refusal is not None:
+        return {"task_id": None, "error": refusal}
     try:
         resolved_context = resolve_dispatch_project_context(project, _project_context)
     except Exception as e:
         return {"task_id": None, "error": str(e)}
 
-    task_id = schedule_task(run_at, spawn_subagent, task, persona=persona,
-                             backend=backend, tools_enabled=tools_enabled,
-                             _project_context=resolved_context)
+    try:
+        task_id = schedule_task(run_at, spawn_subagent, task, persona=persona,
+                                 backend=backend, tools_enabled=tools_enabled,
+                                 _parent_depth=_parent_depth,
+                                 _project_context=resolved_context)
+    except ValueError as e:
+        return {"task_id": None, "error": str(e)}
     return {"task_id": task_id}
 
 
@@ -129,7 +177,28 @@ def register_task_tools(registry, agent, worktree_resolver=None):
     schedule_background_subagent functions above stay agent-agnostic (and
     directly unit-testable, see tests/test_tasks.py); only the registered
     tool wrappers here know about the owning agent.
+
+    Slice A: the wrappers read the owning agent's subagent depth and its
+    per-turn cancel signal at CALL time. An agent already at
+    MAX_SUBAGENT_DEPTH is never given the two dispatch tools (same rule as
+    spawn_subagent); check_background_task stays available.
     """
+    _dispatch_tools = ("run_background_subagent", "schedule_background_subagent")
+    _dispatch_allowed = getattr(agent, "_subagent_depth", 0) < config.MAX_SUBAGENT_DEPTH
+    _registry_register = registry.register
+
+    def _register(**kwargs):
+        if not _dispatch_allowed and kwargs.get("name") in _dispatch_tools:
+            return
+        _registry_register(**kwargs)
+
+    def _dispatcher_depth() -> int:
+        return getattr(agent, "_subagent_depth", 0)
+
+    def _dispatching_turn_cancel():
+        holder = getattr(agent, "turn_cancellation", None)
+        return holder.get() if holder is not None else None
+
     def _tool_run_background_subagent(task, persona=None, backend=None,
                                       tools_enabled=None, project=None,
                                       worktree_id=None):
@@ -138,7 +207,9 @@ def register_task_tools(registry, agent, worktree_resolver=None):
                                           tools_enabled=tools_enabled, project=project,
                                           worktree_id=worktree_id,
                                           _project_context=snapshot,
-                                          _worktree_resolver=worktree_resolver)
+                                          _worktree_resolver=worktree_resolver,
+                                          _parent_depth=_dispatcher_depth(),
+                                          _cancel_event=_dispatching_turn_cancel())
         if result.get("task_id"):
             agent._background_task_ids.add(result["task_id"])
         return result
@@ -150,12 +221,13 @@ def register_task_tools(registry, agent, worktree_resolver=None):
         result = schedule_background_subagent(task, run_at, persona=persona, backend=backend,
                                                tools_enabled=tools_enabled, project=project,
                                                worktree_id=worktree_id,
-                                               _project_context=snapshot)
+                                               _project_context=snapshot,
+                                               _parent_depth=_dispatcher_depth())
         if result.get("task_id"):
             agent._background_task_ids.add(result["task_id"])
         return result
 
-    registry.register(
+    _register(
         name="run_background_subagent",
         fn=_tool_run_background_subagent,
         description="Dispatch a subagent task to run in the background and return immediately "
@@ -195,7 +267,7 @@ def register_task_tools(registry, agent, worktree_resolver=None):
         },
     )
 
-    registry.register(
+    _register(
         name="schedule_background_subagent",
         fn=_tool_schedule_background_subagent,
         description="Schedule a subagent task to run at a future unix timestamp instead of "

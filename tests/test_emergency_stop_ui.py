@@ -362,7 +362,9 @@ def test_command_stop_no_argument_while_not_latched_behaves_as_2b2():
     LuminaWindow._command_stop(fake, "")
 
     assert worker.cancel_requested_calls == 1
-    assert "foreground turn only" in fake.chat_widget.notices[-1]
+    notice = fake.chat_widget.notices[-1]
+    assert "/stop requested" in notice and "dispatched that are still running" in notice
+    assert "foreground turn only" not in notice and "untouched" not in notice
 
 
 # ---------------------------------------------------------------------------

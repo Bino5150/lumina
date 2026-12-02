@@ -74,7 +74,13 @@ def test_stop_requests_only_foreground_worker_and_leaves_btw_tracking_untouched(
     assert worker.requested is True
     assert fake._btw_task_ids == {"sidequest": {"question": "leave me alone"}}
     assert fake.status_lbl.text == "stop requested..."
-    assert "background tasks untouched" in fake.chat_widget.notices[-1]
+    notice = fake.chat_widget.notices[-1]
+    # R1-F4: states a REQUEST (not a completion) and the true scope: the turn and
+    # the work it dispatched; earlier-turn, scheduled and /btw work is unaffected.
+    assert "/stop requested" in notice and "completed" not in notice
+    assert "dispatched that are still running" in notice
+    assert "scheduled tasks and /btw sidequests are not affected" in notice
+    assert "background tasks untouched" not in notice and "foreground turn only" not in notice
 
 
 def test_repeated_stop_is_idempotent():
@@ -343,3 +349,20 @@ def test_agent_worker_keeps_legacy_test_stub_compatibility_without_cancel_kwarg(
 
     assert calls == [("question", 9)]
     assert finished == ["done"]
+
+
+def test_the_completed_notice_states_the_foreground_stop_and_only_signals_the_children(monkeypatch):
+    """R1-F4: once the foreground turn has stopped, the notice says so, says the
+    turn's still-running subagents/background tasks were only SIGNALLED (their stop
+    is cooperative, at their next safe boundary), and no longer claims that all
+    background work was left untouched."""
+    monkeypatch.setattr(main_window, "save_chat_message", lambda *a, **k: None)
+    fake, _bubble = _cancel_completion_fake()
+
+    LuminaWindow._on_cancelled(fake, "")
+
+    notice = fake.chat_widget.notices[-1]
+    assert notice.startswith("/stop completed · foreground turn stopped")
+    assert "were signalled to stop at their next safe boundary" in notice
+    assert "earlier turns' tasks, scheduled tasks and /btw sidequests are not affected" in notice
+    assert "background tasks untouched" not in notice

@@ -103,7 +103,7 @@ from typing import Callable, Optional
 
 import config
 import core.coding_checkpoint as checkpoint_store
-from core.agent import LuminaAgent
+from core.agent import LuminaAgent, TurnCancelled
 from core.backend_identity import subagent_lane_refusal
 from core.project_context import ProjectContext
 from core.tool_profiles import apply_tool_profile
@@ -163,11 +163,32 @@ def spawn_subagent(task: str,
                     ] = None,
                     _review_target_grant: Optional[
                         checkpoint_store.TargetIdentity
-                    ] = None) -> dict:
+                    ] = None,
+                    _cancel_event=None) -> dict:
     """
     Instantiates a headless, owner=False LuminaAgent, runs one turn, returns
     a structured result. Never raises -- a tool call should always get
     something back, even on failure.
+
+    A turn that did not produce a real answer is NEVER reported as a success
+    (Slice A): a provider/transport failure, a Pulse or budget refusal, a
+    stop notice and a cancellation all return success=False with an "outcome"
+    and a truthful "error". The child's own text is kept in "result" as
+    evidence, never as a completed answer.
+
+    Slice A R1: the verdict is a STRUCTURED outcome the runtime stamps where it
+    decides the turn failed (core.agent._set_turn_failure, with a bounded
+    failure_class), read from the child here. It is never inferred from the
+    returned text: a successful answer that quotes failure phrases stays a
+    success.
+
+    _cancel_event: internal only, MUST NOT appear in the registered tool
+    schema. The cooperative cancel signal of the foreground turn (or task
+    node) this child is delegated from -- a threading.Event or
+    core.cancel_scope.ChildCancel. Handed to the child's chat() so a /stop of
+    the originating turn reaches this child at its next safe boundary, and to
+    any grandchild through the child's own turn holder. None (headless or
+    unrelated work) means no link: that work is untouched by a foreground stop.
 
     _parent_depth: threaded in by register_subagent_tools()'s closure at
     registration time -- NOT a model-controllable argument. The registered
@@ -281,12 +302,35 @@ def spawn_subagent(task: str,
         # No lineage means chat() refuses it. A stop is a structured
         # success=False outcome, never a "completed" result the parent model
         # could read as done.
-        response = sub.chat(task)
+        # Pass cancel_event only when there is one: a bare chat(task) keeps
+        # working for every caller and stand-in that predates the link.
+        chat_kwargs = {"cancel_event": _cancel_event} if _cancel_event is not None else {}
+        try:
+            response = sub.chat(task, **chat_kwargs)
+        except TurnCancelled:
+            # The originating turn was stopped (or an emergency stop reached
+            # this child): a structured stop, never a completed result.
+            return {"success": False, "outcome": "cancelled", "result": "",
+                    "tool_calls_made": tool_call_count["n"],
+                    "error": "subagent stopped: cancelled"}
         outcome = getattr(sub, "_turn_outcome", None)
         if outcome in ("suspended", "breaker_tripped", "batch_refused"):
             return {"success": False, "outcome": outcome, "result": response,
                     "tool_calls_made": tool_call_count["n"],
                     "error": f"subagent stopped: {outcome}"}
+        # chat() reports a failed turn by RETURNING its notice text rather than
+        # raising, so the text cannot tell a failure from an answer that merely
+        # quotes failure vocabulary ("the job timed out waiting for a response"
+        # is an ordinary debugging sentence). Status is therefore a runtime
+        # fact: the branch of chat() that decides the turn failed stamps
+        # _turn_outcome == "error" and a bounded _turn_failure_class
+        # (core.agent.FAILURE_CLASSES); nothing here reads the response text to
+        # decide. The text stays in "result" as evidence either way.
+        if outcome == "error":
+            failure_class = getattr(sub, "_turn_failure_class", None) or "unclassified"
+            return {"success": False, "outcome": "error", "failure_class": failure_class,
+                    "result": response, "tool_calls_made": tool_call_count["n"],
+                    "error": f"subagent failed ({failure_class}): {(response or '')[:300]}"}
         return {"success": True, "result": response,
                 "tool_calls_made": tool_call_count["n"], "error": None}
     except Exception as e:
@@ -294,7 +338,7 @@ def spawn_subagent(task: str,
 
 
 def register_subagent_tools(registry, parent_depth: int, project_state=None,
-                            worktree_resolver=None):
+                            worktree_resolver=None, cancel_state=None):
     """Gated at the call site (agent.py), not here -- mirrors every other
     conditional tool registration in the project.
 
@@ -309,6 +353,12 @@ def register_subagent_tools(registry, parent_depth: int, project_state=None,
     filesystem/file_edit/terminal/projects/git registrars. The closure below
     calls .snapshot() at the moment the tool actually fires -- the true
     synchronous dispatch instant -- never earlier, never cached.
+
+    cancel_state (Slice A): the constructing agent's per-turn cancellation
+    holder (core.agent.TurnCancellation), the same one run_tests and the
+    worktree tools read. Read at CALL time so the child is linked to whichever
+    turn is actually dispatching it, never a stale one -- a foreground /stop of
+    that turn then reaches the child. None leaves the child unlinked.
     """
     if parent_depth >= config.MAX_SUBAGENT_DEPTH:
         return
@@ -316,11 +366,13 @@ def register_subagent_tools(registry, parent_depth: int, project_state=None,
     def _tool_spawn_subagent(task, persona=None, backend=None, tools_enabled=None,
                              project=None, worktree_id=None):
         snapshot = project_state.snapshot() if project_state is not None else None
+        cancel_event = cancel_state.get() if cancel_state is not None else None
         return spawn_subagent(task, persona=persona, backend=backend,
                                tools_enabled=tools_enabled, project=project,
                                worktree_id=worktree_id,
                                _parent_depth=parent_depth, _project_context=snapshot,
-                               _worktree_resolver=worktree_resolver)
+                               _worktree_resolver=worktree_resolver,
+                               _cancel_event=cancel_event)
 
     registry.register(
         name="spawn_subagent",

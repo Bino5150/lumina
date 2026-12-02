@@ -179,6 +179,23 @@ def test_btw_captures_its_token_and_carries_it_into_the_task_queue(window, monke
     assert len(seen) == 1 and seen[0].scope == S.OWNER_SCOPE
 
 
+def test_btw_runs_inside_the_pulse_mission_of_the_chat_it_was_asked_in(window, monkeypatch):
+    """Slice A: a /btw sidequest is delegated work of the open chat. It is
+    attributed to that chat's Pulse mission on the Qt thread, so it can never be
+    a way around an exhausted mission by holding a private budget."""
+    import tools.tasks as tasks
+    from core import dispatch_ledger as dl
+    seen = []
+    monkeypatch.setattr(config_module, "BACKGROUND_TASKS_ENABLED", True)
+    monkeypatch.setattr(config_module, "SUBAGENTS_ENABLED", True)
+    monkeypatch.setattr(tasks, "run_background_subagent",
+                        lambda question, persona=None: seen.append(dl.current_attribution()) or {"task_id": "t" * 32})
+    window._current_chat_id = 41
+    _type(window, "/btw what time is it")
+    assert len(seen) == 1 and seen[0] is not None and seen[0].mission_key == "chat:41"
+    assert dl.current_attribution() is None, "the mission must not leak past the dispatch"
+
+
 def test_btw_is_refused_while_suspended(window, monkeypatch):
     import tools.tasks as tasks
     monkeypatch.setattr(config_module, "BACKGROUND_TASKS_ENABLED", True)

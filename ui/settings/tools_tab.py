@@ -585,7 +585,15 @@ class ToolsTab(QWidget):
         persistence.save(prefs)
         if checked:
             from tools.subagent import register_subagent_tools
-            register_subagent_tools(self.agent.registry, self.agent._subagent_depth)
+            # Same arguments LuminaAgent.__init__ passes, so a live toggle yields the
+            # identical tool (Project inheritance, worktree dispatch and the foreground
+            # /stop link) instead of a degraded one that only a restart repairs.
+            register_subagent_tools(
+                self.agent.registry, self.agent._subagent_depth,
+                project_state=getattr(self.agent, "project_context", None),
+                worktree_resolver=getattr(self.agent, "_resolve_worktree_dispatch", None),
+                cancel_state=getattr(self.agent, "turn_cancellation", None),
+            )
             self.agent.registry.enable("spawn_subagent")
         else:
             self.agent.registry.disable("spawn_subagent")
@@ -601,7 +609,10 @@ class ToolsTab(QWidget):
         task_tool_names = ("run_background_subagent", "check_background_task", "schedule_background_subagent")
         if checked:
             from tools.tasks import register_task_tools
-            register_task_tools(self.agent.registry, self.agent)
+            register_task_tools(
+                self.agent.registry, self.agent,
+                worktree_resolver=getattr(self.agent, "_resolve_worktree_dispatch", None),
+            )
             for name in task_tool_names:
                 self.agent.registry.enable(name)
         else:

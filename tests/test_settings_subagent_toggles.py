@@ -146,3 +146,36 @@ def test_ui_reflects_prefs_stored_override_not_just_shipped_default(isolated_pre
 
     assert tab.subagents_enabled_cb.isChecked() is True
     assert tab.subagent_depth_spin.value() == 5
+
+
+def test_a_live_toggle_registers_the_same_subagent_tool_startup_does(tab, monkeypatch):
+    """Slice A: LuminaAgent.__init__ registers spawn_subagent with the agent's
+    Project state, worktree resolver and per-turn cancel holder. The live toggle
+    must pass the same three, or the tool it yields silently loses Project
+    inheritance, worktree dispatch and the foreground /stop link until restart."""
+    import tools.subagent as subagent_mod
+    project_state, resolver, holder = object(), object(), object()
+    tab.agent.project_context = project_state
+    tab.agent._resolve_worktree_dispatch = resolver
+    tab.agent.turn_cancellation = holder
+    seen = {}
+    monkeypatch.setattr(subagent_mod, "register_subagent_tools",
+                        lambda registry, depth, **kw: seen.update(kw))
+
+    tab.subagents_enabled_cb.setChecked(True)
+
+    assert seen == {"project_state": project_state, "worktree_resolver": resolver,
+                    "cancel_state": holder}
+
+
+def test_a_live_toggle_registers_the_task_tools_with_the_worktree_resolver(tab, monkeypatch):
+    import tools.tasks as tasks_mod
+    resolver = object()
+    tab.agent._resolve_worktree_dispatch = resolver
+    seen = {}
+    monkeypatch.setattr(tasks_mod, "register_task_tools",
+                        lambda registry, agent, **kw: seen.update(kw))
+
+    tab.background_tasks_enabled_cb.setChecked(True)
+
+    assert seen == {"worktree_resolver": resolver}

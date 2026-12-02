@@ -214,6 +214,32 @@ def attribution(**kwargs):
         end_attribution(token)
 
 
+@contextlib.contextmanager
+def carrying_attribution(captured):
+    """Re-enter, on another thread, an attribution captured at dispatch time.
+
+    The attribution lives in a ContextVar, and a ThreadPoolExecutor worker does
+    NOT inherit its submitter's context. Delegated background work therefore
+    captures ``current_attribution()`` where it is created and re-enters it
+    here, so a child turn started on the worker finds its parent's mission
+    (begin_attribution() above inherits it) instead of minting a private
+    mission with a fresh budget. Only the mission attribution crosses: no other
+    context variable (execution scope, suspension token) is copied implicitly.
+
+    ``None`` -- work created outside any attributed turn -- re-enters nothing,
+    which is exactly today's behaviour for such work."""
+    if captured is None:
+        yield
+        return
+    if not isinstance(captured, Attribution):
+        raise TypeError("carrying_attribution() takes a captured Attribution or None")
+    token = _ATTRIBUTION.set(captured)
+    try:
+        yield
+    finally:
+        end_attribution(token)
+
+
 # ── request description ──────────────────────────────────────────────────
 BYTES_PER_TOKEN = 3  # same estimator as core.agent.TurnTokenBudget
 

@@ -216,6 +216,15 @@ remain explicit. See [retrieval limits and readback](memory.md#chat-history-sear
 | `schedule_background_subagent` | Schedule delegated work to run later. |
 | `check_background_task` | Check a background/scheduled task's result. |
 
+How delegated work is bounded and reported:
+
+- **Depth.** The subagent depth limit (default 2, set in Settings → Tools) applies to every way of delegating — synchronous, background and scheduled. A child is always one level below whoever dispatched it, and an agent already at the limit is never given the dispatch tools.
+- **Failures are reported as failures — by the runtime, not by the wording.** A child whose turn ends in a provider or transport error, a budget or Pulse refusal, a lane refusal or an unconfirmed completion is reported as failed, with a bounded failure class and its own text kept as evidence, never as completed work. That verdict is stamped where the runtime decides the turn failed, never inferred from the reply: a successful answer that merely quotes error phrases ("timed out waiting for a response") stays a success. A child that was stopped while running is reported as stopped.
+- **Budget.** A background or scheduled child shares the Pulse mission (chat) of the turn that dispatched it; it does not receive a budget of its own.
+- **Stopping.** `/stop` reaches the children the stopped turn dispatched and that are still running. Scheduled tasks, earlier turns' tasks and `/btw` are not stopped by it.
+- **Scheduling.** The run time given to `schedule_background_subagent` must be a finite Unix timestamp in seconds; anything else is refused with an error rather than queued.
+- **Persistence.** The task queue lives in memory only: pending scheduled tasks and task results do not survive a restart.
+
 ## PIN & Telegram
 
 | Tool | Purpose |

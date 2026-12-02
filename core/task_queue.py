@@ -10,22 +10,28 @@ not a class-based singleton -- keeps this trivially monkeypatchable in tests
 and matches the one-shared-resource philosophy already established there.
 """
 import heapq
+import math
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+from core import dispatch_ledger
 from core import emergency_stop
 from core import suspension_runtime
 
 MAX_CONCURRENT_TASKS = 2
 RESULT_TTL_SECONDS = 30 * 60       # matches core/headless.py's IDLE_TIMEOUT_SECONDS convention
 SCHEDULER_POLL_SECONDS = 5
+_FAULT_TEXT_LIMIT = 500            # bound on a wrapper-fault description kept in a result
 
 _executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_TASKS)
-_results: dict = {}                # task_id -> {"status", "result", "completed_at"}
+_results: dict = {}                # task_id -> {"status", "result", "completed_at"[, "reason"]}
 _results_lock = threading.Lock()
-_scheduled: list = []              # heap of (run_at, task_id, task_epoch, fn, args, kwargs)
+# heap of (run_at, task_id, task_epoch, token, fn, args, kwargs, attribution).
+# Indexes 0-6 are load-bearing for existing callers; the Pulse attribution
+# captured at schedule time rides at the END so they never shift.
+_scheduled: list = []
 _scheduled_lock = threading.Lock()
 _scheduler_thread = None
 _scheduler_thread_lock = threading.Lock()  # guards _scheduler_thread creation only
@@ -55,7 +61,47 @@ def _capture_lineage(task_id: str):
     return token
 
 
-def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=None):
+def _classify_outcome(result):
+    """Map what fn() RETURNED onto (status, result, reason).
+
+    fn() returning is not the same as fn() succeeding: spawn_subagent() never
+    raises -- it returns {"success": False, ...} for a failed or stopped child.
+    Recording that as "success" is how a failed child became "completed work".
+    A dict that says success is False is therefore "error", or "cancelled" when
+    the child reports it was stopped (outcome == "cancelled"; its partial
+    result is deliberately not kept, same as every other cancelled entry). Any
+    other return value is a success exactly as before."""
+    if isinstance(result, dict) and result.get("success") is False:
+        if result.get("outcome") == "cancelled":
+            return "cancelled", None, "stopped"
+        return "error", result, None
+    return "success", result, None
+
+
+def _settle_fault(task_id: str, exc: BaseException) -> None:
+    """A fault in the dispatch WRAPPER (anything raised outside fn()'s own
+    try/except) must still end in a terminal, truthful entry. Left alone the
+    worker dies silently -- nothing reads the Future -- and the task sits at
+    "running" forever: counted as active, never reaped (no completed_at), shown
+    as running in the status bar. Only a task still "running" (or missing) is
+    touched; a terminal entry already written is never overwritten."""
+    text = f"{type(exc).__name__}: {exc}"[:_FAULT_TEXT_LIMIT]
+    entry = {
+        "status": "error",
+        "result": {"error": f"task execution failed: {text}"},
+        "completed_at": time.time(),
+        "reason": "wrapper_fault",
+    }
+    with _results_lock:
+        current = _results.get(task_id)
+        if current is not None and current.get("status") != "running":
+            return
+        _results[task_id] = entry
+    print(f"[TASK-QUEUE] task {task_id[:8]} wrapper fault: {type(exc).__name__}", flush=True)
+
+
+def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=None,
+                         attribution=None):
     """Shared executor-dispatch core for submit_task() (epoch captured
     fresh at call time) and the scheduler (epoch captured back at
     schedule_task() time, retained verbatim even across a later E-stop +
@@ -72,8 +118,15 @@ def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=
         recorded as "cancelled" rather than "success"/"error" -- a
         pre-stop background result must never be reinjected as if it
         completed cleanly after re-arm.
+
+    ``attribution`` is the Pulse mission attribution captured where the work was
+    created (SUBAGENT-AND-SCHEDULED-EXECUTION-RESTORATION-01 Slice A). It is
+    re-entered around fn() so a child turn on this worker thread inherits its
+    parent's mission rather than receiving a private budget.
+
+    Whatever happens, the task ends in a terminal entry: see _settle_fault().
     """
-    def _run():
+    def _body():
         # AGENT-RUNAWAY-SUSPEND-01 -- re-admitted with the token captured at
         # submit/schedule time: a scope suspended (or a token made stale)
         # since then means fn() never runs.
@@ -82,13 +135,14 @@ def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=
         except suspension_runtime.SuspensionRefused as refused:
             _cancelled(task_id, f"suspension:{refused.refusal}")
             return
+        reason = None
         try:
             with emergency_stop.execution_scope(
                 kind="background_task", label=task_id, expected_epoch=task_epoch,
-            ), suspension_runtime.carrying(token):
+            ), suspension_runtime.carrying(token), \
+                    dispatch_ledger.carrying_attribution(attribution):
                 try:
-                    result = fn(*args, **kwargs)
-                    status = "success"
+                    status, result, reason = _classify_outcome(fn(*args, **kwargs))
                 except Exception as e:
                     result = {"error": str(e)}
                     status = "error"
@@ -96,10 +150,8 @@ def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=
             _cancelled(task_id)
             return
 
-        reason = None
         if emergency_stop.current_epoch() != task_epoch:
-            status = "cancelled"
-            result = None
+            status, result, reason = "cancelled", None, None
         else:
             # A result that finished after its scope was suspended is never
             # reinjected as if it completed cleanly (R2 D11).
@@ -114,7 +166,18 @@ def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=
         with _results_lock:
             _results[task_id] = entry
 
-    _executor.submit(_run)
+    def _run():
+        try:
+            _body()
+        except BaseException as exc:      # noqa: BLE001 -- settle first, then let it propagate
+            _settle_fault(task_id, exc)
+            if not isinstance(exc, Exception):
+                raise
+
+    try:
+        _executor.submit(_run)
+    except Exception as exc:              # e.g. executor already shut down at interpreter exit
+        _settle_fault(task_id, exc)
 
 
 def submit_task(fn, *args, task_id: str = None, **kwargs) -> str:
@@ -133,18 +196,34 @@ def submit_task(fn, *args, task_id: str = None, **kwargs) -> str:
     token = _capture_lineage(task_id)
     if token is None:
         return task_id
+    # Pulse mission of the work that is creating this one, captured on the
+    # CALLER's thread: the executor worker does not inherit it.
+    attribution = dispatch_ledger.current_attribution()
 
     with _results_lock:
         _results[task_id] = {"status": "running", "result": None, "completed_at": None}
-    _dispatch_with_epoch(task_id, task_epoch, fn, args, kwargs, token)
+    _dispatch_with_epoch(task_id, task_epoch, fn, args, kwargs, token, attribution)
     return task_id
+
+
+def _validated_run_at(run_at) -> float:
+    """run_at is model-supplied. A string, None or NaN would be pushed onto the
+    heap and then fail comparison against every later entry, breaking the heap
+    invariant and killing the scheduler thread for ALL scheduled work. Refuse
+    it here, before any state is touched. (A time in the past is valid: it
+    fires immediately.)"""
+    if isinstance(run_at, bool) or not isinstance(run_at, (int, float)) or not math.isfinite(run_at):
+        raise ValueError("run_at must be a finite unix timestamp in seconds")
+    return float(run_at)
 
 
 def schedule_task(run_at: float, fn, *args, task_id: str = None, **kwargs) -> str:
     """Scheduled dispatch -- fires at run_at (unix timestamp) with nobody
     watching. Returns task_id immediately; actual dispatch happens later via
     the scheduler loop, which retains the epoch captured here rather than
-    ever recapturing a fresh one at fire time."""
+    ever recapturing a fresh one at fire time. Raises ValueError, touching
+    nothing, if run_at is not a finite number."""
+    run_at = _validated_run_at(run_at)
     task_id = task_id or str(uuid.uuid4())
     try:
         task_epoch = emergency_stop.capture_epoch_for_new_work()
@@ -155,9 +234,10 @@ def schedule_task(run_at: float, fn, *args, task_id: str = None, **kwargs) -> st
     token = _capture_lineage(task_id)
     if token is None:
         return task_id
+    attribution = dispatch_ledger.current_attribution()
 
     with _scheduled_lock:
-        heapq.heappush(_scheduled, (run_at, task_id, task_epoch, token, fn, args, kwargs))
+        heapq.heappush(_scheduled, (run_at, task_id, task_epoch, token, fn, args, kwargs, attribution))
     with _results_lock:
         _results[task_id] = {"status": "scheduled", "result": None, "completed_at": None}
     _ensure_scheduler_running()
@@ -268,15 +348,39 @@ def _scheduler_loop():
     until that sleep's fixed duration ran out regardless of how soon the new
     item is actually due.
 
-    Daemon thread -- dies with the process, no explicit shutdown path needed."""
+    Daemon thread -- dies with the process, no explicit shutdown path needed.
+
+    One bad entry must not stop the scheduler for every other task: each due
+    item is dispatched under its own guard (a failure settles THAT task as an
+    error), and an unexpected fault in a whole pass is logged and retried on
+    the next poll rather than ending the thread."""
     while True:
-        now = time.time()
-        due = []
-        with _scheduled_lock:
-            while _scheduled and _scheduled[0][0] <= now:
-                due.append(heapq.heappop(_scheduled))
-            next_run_at = _scheduled[0][0] if _scheduled else None
-        for run_at, task_id, task_epoch, token, fn, args, kwargs in due:
+        try:
+            wait_for = _scheduler_pass()
+        except Exception as exc:
+            print(f"[TASK-QUEUE] scheduler pass failed: {type(exc).__name__}", flush=True)
+            wait_for = SCHEDULER_POLL_SECONDS
+        _scheduler_wake.wait(timeout=wait_for)
+        _scheduler_wake.clear()
+
+
+def _scheduler_pass() -> float:
+    """One scheduler iteration: dispatch whatever is due, return how long to wait."""
+    now = time.time()
+    due = []
+    with _scheduled_lock:
+        while _scheduled and _scheduled[0][0] <= now:
+            due.append(heapq.heappop(_scheduled))
+        next_run_at = _scheduled[0][0] if _scheduled else None
+    for item in due:
+        # Everything about one entry -- including unpacking it -- is inside ITS
+        # guard: an entry popped off the heap is never left unsettled, and one
+        # malformed entry can never cost the entries popped after it their turn.
+        # (Only schedule_task() pushes today, so a malformed one is latent; this
+        # makes "no popped task is stranded" unconditional rather than incidental.)
+        task_id = item[1] if isinstance(item, (tuple, list)) and len(item) > 1 else None
+        try:
+            run_at, task_id, task_epoch, token, fn, args, kwargs, attribution = item
             # Deliberately NOT submit_task() -- that would call
             # capture_epoch_for_new_work() again and stamp the job with
             # whatever epoch is current *now*, defeating the whole point of
@@ -285,10 +389,12 @@ def _scheduler_loop():
             # schedule_task() time instead.
             with _results_lock:
                 _results[task_id] = {"status": "running", "result": None, "completed_at": None}
-            _dispatch_with_epoch(task_id, task_epoch, fn, args, kwargs, token)
-        if next_run_at is not None:
-            wait_for = max(0.05, min(SCHEDULER_POLL_SECONDS, next_run_at - time.time()))
-        else:
-            wait_for = SCHEDULER_POLL_SECONDS
-        _scheduler_wake.wait(timeout=wait_for)
-        _scheduler_wake.clear()
+            _dispatch_with_epoch(task_id, task_epoch, fn, args, kwargs, token, attribution)
+        except Exception as exc:
+            if isinstance(task_id, str):
+                _settle_fault(task_id, exc)
+            else:
+                print(f"[TASK-QUEUE] dropped an unreadable scheduled entry: {type(exc).__name__}", flush=True)
+    if next_run_at is not None:
+        return max(0.05, min(SCHEDULER_POLL_SECONDS, next_run_at - time.time()))
+    return SCHEDULER_POLL_SECONDS

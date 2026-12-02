@@ -31,7 +31,7 @@ What a message says never decides that.
 | `/status` | Live operator status. |
 | `/btw <question>` | Ask a side question without it becoming part of the main conversation thread. |
 | `/compact` | Manually trigger context compaction now (see [Memory](memory.md#context-compaction)). |
-| `/stop` | Cancel the current foreground turn. |
+| `/stop` | Cancel the current foreground turn, including any subagent or background task that turn dispatched and that is still running. Tasks from earlier turns, scheduled tasks and `/btw` sidequests are not touched; `/stop all` (below) stops everything. |
 | `/stop all` | Cancel the current turn **and** trigger the Emergency Interlock (see [Security & Authority](security.md#emergency-interlock)). |
 | `/context` | Usage help for the context family. |
 | `/context status` | Show the current context-checkpoint state. |

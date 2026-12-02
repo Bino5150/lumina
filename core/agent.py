@@ -810,6 +810,7 @@ def _end_turn_on_budget(agent, notice: str, kind: str, *, turn_id=None, chat_id=
     (the owner's next message is a fresh turn)."""
     _fr_machine(agent, "turn.budget_exhausted", turn_id=turn_id, chat_id=chat_id,
                 severity="warning", fields={"kind": kind, **(fields or {})})
+    _set_turn_failure(agent, "budget")
     print(f"[AGENT] turn stopped at its {kind} budget", flush=True)
     on_response_token = getattr(agent, "on_response_token", None)
     if callable(on_response_token):
@@ -826,14 +827,51 @@ def _progress_fields(obs) -> dict:
             "result_hash": obs.result_hash, "result_norm_hash": obs.result_norm_hash}
 
 
-def _set_turn_outcome(agent, outcome: str) -> None:
+def _set_turn_outcome(agent, outcome: str, failure_class: Optional[str] = None) -> None:
     """AGENT-RUNAWAY-SUSPEND-01 -- a structured turn outcome ("suspended",
     "breaker_tripped", "batch_refused") that wrappers (spawn_subagent,
-    run_headless_turn) read instead of classifying the returned text."""
+    run_headless_turn) read instead of classifying the returned text.
+
+    SUBAGENT-AND-SCHEDULED-EXECUTION-RESTORATION-01 Slice A R1 -- "error" is a
+    fourth outcome, carrying a bounded ``failure_class`` (FAILURE_CLASSES).
+    Setting any outcome also sets (or, with None, clears) the class, so a reset
+    at the top of chat() clears both and a stale class can never survive into
+    the next turn."""
     try:
         agent._turn_outcome = outcome
+        agent._turn_failure_class = failure_class
     except Exception:
         pass
+
+
+# R1-F1 -- the bounded vocabulary of structured failure classes. Each is
+# stamped at the runtime branch that DECIDES the turn ended in failure, never
+# inferred from the text the turn returned. The text is evidence, not status.
+FAILURE_CLASSES = (
+    "provider",          # the provider request raised (work or completion-gate request)
+    "stream",            # the final-answer stream raised
+    "pulse_refusal",     # the Pulse ledger did not admit the dispatch
+    "lane_refusal",      # the backend lane does not admit this operation
+    "turn_budget",       # a TurnTokenBudget (autonomous Wire turn) refused the request
+    "prefill_guard",     # an outgoing request would have ended on an assistant message
+    "budget",            # a hard execution budget ended the turn (wall-clock, tool calls)
+    "iteration_limit",   # the tool-work iteration ceiling was reached before completion
+    "gate",              # the completion gate could not confirm completion
+    "incomplete",        # a response was positively incomplete after its one retry
+    "recovery_refused",  # a recovery continuation failed its in-turn recheck
+)
+
+
+def _set_turn_failure(agent, failure_class: str) -> None:
+    """Record, at the branch that establishes it, that THIS turn ended in
+    failure. First terminal outcome wins: a more specific structured outcome
+    already stamped this turn ("suspended", "breaker_tripped", "batch_refused")
+    is never replaced, and the first failure class stays."""
+    # Never raises on a failure path; a test pins every stamped class to
+    # FAILURE_CLASSES instead.
+    if getattr(agent, "_turn_outcome", None) is not None:
+        return
+    _set_turn_outcome(agent, "error", failure_class)
 
 
 def _suspend_scope(agent, trigger, evidence: dict, *, turn_id=None, chat_id=None):
@@ -1101,6 +1139,7 @@ def _trailing_assistant_refusal(agent, chat_kwargs: dict, *, turn_id=None, chat_
                 fields={"reason": "trailing_assistant_message",
                         "message_count": len(messages)})
     print("[AGENT] refused a request ending on an assistant message (prefill guard)", flush=True)
+    _set_turn_failure(agent, "prefill_guard")
     on_response_token = getattr(agent, "on_response_token", None)
     if callable(on_response_token):
         on_response_token(PREFILL_REFUSAL_NOTICE)
@@ -1164,6 +1203,7 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
     refusal = _dispatch_refusal(agent, OperationKind.FOREGROUND_CHAT)
     if refusal is not None:
         _record_dispatch_refusal(agent, refusal, turn_id=turn_id, chat_id=chat_id)
+        _set_turn_failure(agent, "lane_refusal")
         if tools_used_this_turn:
             # Same operator-honesty rule as the continuation-failure wording
             # below: tool effects already happened this turn, so say so
@@ -1200,6 +1240,7 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
                 chat_kwargs.get("max_tokens") or config.RESPONSE_RESERVE_TOKENS)
         except TurnBudgetRefused as refused:
             release_suspension_lease()
+            _set_turn_failure(agent, "turn_budget")
             err = f"[Lumina error: {refused}.]"
             on_response_token = getattr(agent, "on_response_token", None)
             if callable(on_response_token):
@@ -1247,6 +1288,7 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
                               exception_type=type(e).__name__, turn_id=turn_id, chat_id=chat_id)
         if _cancel_requested(cancel_event):
             raise TurnCancelled()
+        _set_turn_failure(agent, "provider")
         provider = getattr(agent.llm, "display_name", None) or getattr(agent.llm, "name", "the provider")
         get_model = getattr(agent.llm, "get_model", None)
         model = get_model() if callable(get_model) else "unknown"
@@ -1359,6 +1401,7 @@ def _pulse_refusal_error(agent, refusal, tools_used_this_turn, *, turn_id=None, 
     _fr_machine(agent, "ledger.refused", turn_id=turn_id, chat_id=chat_id, severity="warning",
                 fields={"reason": refusal.reason,
                         **_identity_fields(agent, OperationKind.FOREGROUND_CHAT)})
+    _set_turn_failure(agent, "pulse_refusal")
     text = f"Pulse cost guard: {refusal.text}."
     if tools_used_this_turn:
         just_ran = ", ".join(f"`{n}`" for n in sorted(tools_used_this_turn))
@@ -1522,6 +1565,7 @@ def _recovery_refused(agent, reason: str, *, turn_id, chat_id) -> str:
     dispatch. Fixed text only."""
     _fr_machine(agent, "turn.recovery.refused", turn_id=turn_id, chat_id=chat_id,
                 severity="warning", fields={"reason": reason, "stage": "turn_start"})
+    _set_turn_failure(agent, "recovery_refused")
     text = (f"{RECOVERY_REFUSED_PREFIX} -- {turn_recovery.REASON_TEXT.get(reason, reason)}. "
             "Nothing was sent; send a new message to carry on.]")
     on_response_token = getattr(agent, "on_response_token", None)
@@ -2900,6 +2944,7 @@ class LuminaAgent:
                 self.registry, self._subagent_depth,
                 project_state=self.project_context,
                 worktree_resolver=self._resolve_worktree_dispatch,
+                cancel_state=self.turn_cancellation,
             )
 
         if config.BACKGROUND_TASKS_ENABLED:
@@ -3525,6 +3570,7 @@ class LuminaAgent:
                         continue
                     if r["status"] not in ("success", "error", "cancelled"):
                         continue  # still running/scheduled
+                    state = "completed"
                     if r["status"] == "cancelled":
                         # S51 Part C — cancel_task() (core/task_queue.py) lets
                         # the Scheduled Tasks Settings tab cancel a task this
@@ -3532,7 +3578,13 @@ class LuminaAgent:
                         # as success/error -- must not sit here silently
                         # until task_queue's own RESULT_TTL_SECONDS expiry
                         # eventually cleans it up unsurfaced.
-                        summary = "cancelled before it started"
+                        if r.get("reason") == "stopped":
+                            # Slice A: a child that was RUNNING and was stopped
+                            # (foreground /stop of the turn that dispatched it)
+                            # is not "cancelled before it started".
+                            summary, state = "stopped before it finished", "stopped"
+                        else:
+                            summary = "cancelled before it started"
                     elif r["status"] == "success":
                         # spawn_subagent() never raises, so a "success" task_queue
                         # status wraps spawn_subagent's OWN {"success","result","error"}
@@ -3540,14 +3592,31 @@ class LuminaAgent:
                         # the raw dict repr into the prompt.
                         inner = r["result"]
                         if isinstance(inner, dict) and "success" in inner:
-                            summary = inner["result"] if inner["success"] else f"failed: {inner['error']}"
+                            if inner["success"]:
+                                summary = inner["result"]
+                            else:
+                                summary, state = str(inner.get("error")), "failed"
                         else:
                             summary = str(inner)
                     else:
-                        summary = f"failed: {r['result']}"
-                    notifications[tid] = {"summary": summary, "attempts": 0}
+                        # status "error": task_queue now files a child that
+                        # reports success=False here (it used to call it a
+                        # success), so unwrap the same dict shape.
+                        inner = r["result"]
+                        if isinstance(inner, dict):
+                            summary = str(inner.get("error") or inner)
+                        else:
+                            summary = str(inner)
+                        state = "failed"
+                    notifications[tid] = {"summary": summary, "attempts": 0, "state": state}
 
-                task_summaries.append(f"[Background task {tid} completed: {summary}]")
+                state = notifications[tid].get("state", "completed")
+                if state == "failed":
+                    task_summaries.append(f"[Background task {tid} FAILED: {summary}]")
+                elif state == "stopped":
+                    task_summaries.append(f"[Background task {tid} was stopped: {summary}]")
+                else:
+                    task_summaries.append(f"[Background task {tid} completed: {summary}]")
                 notifications[tid]["attempts"] += 1
 
             self._background_task_notifications = notifications
@@ -3843,6 +3912,7 @@ class LuminaAgent:
                             "[Lumina error: tool-work iteration limit reached "
                             "before completion was confirmed.]"
                         )
+                        _set_turn_failure(self, "iteration_limit")
                         on_response_token = getattr(self, "on_response_token", None)
                         if callable(on_response_token):
                             on_response_token(notice)
@@ -3852,6 +3922,7 @@ class LuminaAgent:
                         print(f"[AGENT] tool-work completion gate contradicted its own "
                               f"continue decision twice in a row — visible non-success", flush=True)
                         notice = "[Lumina: tool-work continuation ended without confirming completion.]"
+                        _set_turn_failure(self, "gate")
                         on_response_token = getattr(self, "on_response_token", None)
                         if callable(on_response_token):
                             on_response_token(notice)
@@ -3928,6 +3999,7 @@ class LuminaAgent:
                 notice = "[Lumina: tool-work continuation ended without confirming completion.]"
                 print(f"[AGENT] tool-work completion gate contract violated after "
                       f"corrective retry (outcome={outcome})", flush=True)
+                _set_turn_failure(self, "gate")
                 on_response_token = getattr(self, "on_response_token", None)
                 if callable(on_response_token):
                     on_response_token(notice)
@@ -4035,6 +4107,7 @@ class LuminaAgent:
                               "[Lumina: tool-work continuation ended without confirming completion.]")
                     print(f"[AGENT] continuation contract violated after corrective retry "
                           f"(in_tool_work_phase={in_tool_work_phase}, termination=incomplete)", flush=True)
+                    _set_turn_failure(self, "incomplete")
                     on_response_token = getattr(self, "on_response_token", None)
                     if callable(on_response_token):
                         on_response_token(notice)
@@ -4569,6 +4642,7 @@ class LuminaAgent:
             refusal = _dispatch_refusal(self, OperationKind.FOREGROUND_CHAT)
             if refusal is not None:
                 _record_dispatch_refusal(self, refusal, turn_id=turn_id)
+                _set_turn_failure(self, "lane_refusal")
                 raise LaneFuelViolation(refusal)
             if require_terminal_completion:
                 llm = getattr(self, "llm", None)
@@ -4777,6 +4851,10 @@ class LuminaAgent:
             # graceful "[Stream error: ...]" + persisted-history treatment
             # as the other backend failure types instead of falling through
             # to AgentWorker's cruder top-level handler.
+            # By exception TYPE, a runtime fact: a turn-allowance refusal raised
+            # inside the stream is a "turn_budget" failure, any other is "stream".
+            # (A lane refusal stamped above keeps its class: first failure wins.)
+            _set_turn_failure(self, "turn_budget" if isinstance(e, TurnBudgetRefused) else "stream")
             err = f"[Stream error: {e}]"
             _note_provider_interruption(
                 self, e, phase="final_stream", stage="final_stream", err=err,

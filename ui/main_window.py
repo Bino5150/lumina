@@ -43,6 +43,7 @@ from comms.wire_autonomy import (
 )
 from tools.aivengers_wire import AivengersWireClient
 from core import wire_seat_gate
+from core import dispatch_ledger
 from core import emergency_stop
 from core import suspension, suspension_runtime
 from core import turn_recovery
@@ -236,6 +237,30 @@ class StreamSignals(QObject):
 class STTSignals(QObject):
     transcribed = Signal(str)
     error       = Signal(str)
+
+
+# SUBAGENT-AND-SCHEDULED-EXECUTION-RESTORATION-01 Slice A R1-F4 -- what a plain
+# /stop reaches, stated exactly. It cancels the foreground turn AND the
+# subagents / background tasks that SAME turn dispatched and that are still
+# running (they stop at their next safe boundary: cooperative, so the first
+# message only claims a REQUEST and the second only that they were signalled).
+# It never reaches work that is not descended from the stopped turn: tasks
+# dispatched by earlier turns, scheduled tasks, and /btw sidequests. Only
+# /stop all (the emergency stop) reaches those.
+_STOP_UNAFFECTED = "earlier turns' tasks, scheduled tasks and /btw sidequests are not affected"
+STOP_REQUESTED_NOTICE = (
+    "/stop requested · this turn and the subagents or background tasks it "
+    "dispatched that are still running · waiting for the current provider/tool "
+    f"boundary · {_STOP_UNAFFECTED}"
+)
+
+
+def stop_completed_notice(detail: str) -> str:
+    return (
+        f"/stop completed · foreground turn stopped · {detail} · its still-running "
+        "subagents and background tasks were signalled to stop at their next safe "
+        f"boundary · {_STOP_UNAFFECTED}"
+    )
 
 
 class AgentWorker(QThread):
@@ -2147,10 +2172,7 @@ class LuminaWindow(QMainWindow):
                 )
                 return
             self.status_lbl.setText("stop requested...")
-            self.chat_widget.add_operator_message(
-                "/stop requested · foreground turn only · waiting for the current "
-                "provider/tool boundary · background tasks untouched"
-            )
+            self.chat_widget.add_operator_message(STOP_REQUESTED_NOTICE)
             return
 
         compact_thread = self._manual_compaction_thread
@@ -2232,7 +2254,13 @@ class LuminaWindow(QMainWindow):
             current_persona = getattr(self.agent, "current_persona", None)
             if isinstance(current_persona, dict):
                 persona = current_persona.get("name")
-            with suspension_runtime.carrying(btw_token):
+            # A /btw sidequest belongs to the chat it was asked in: attribute it
+            # to that chat's Pulse mission here, on the Qt thread, so the
+            # sidequest can never be a way around an exhausted mission by
+            # holding a private budget. (It is still NOT linked to the
+            # foreground turn's cancel signal: /stop leaves it running.)
+            with suspension_runtime.carrying(btw_token), \
+                    dispatch_ledger.attribution(chat_id=self._current_chat_id):
                 result = run_background_subagent(question, persona=persona)
             task_id = result["task_id"]
             # Deliberately DO NOT add this to agent._background_task_ids.
@@ -3410,9 +3438,7 @@ class LuminaWindow(QMainWindow):
         if complete_telegram is not None:
             telegram_reply = partial_response or "[Lumina origin turn cancelled.]"
             complete_telegram(telegram_reply)
-        self.chat_widget.add_operator_message(
-            f"/stop completed · foreground turn stopped · {detail} · background tasks untouched"
-        )
+        self.chat_widget.add_operator_message(stop_completed_notice(detail))
 
     def _on_error(self, error: str):
         self._wire_unread_pending = None  # the turn failed: its Wire notice stays uncommitted
