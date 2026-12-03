@@ -142,6 +142,27 @@ def may_release_wire_seat(ingress) -> bool:
             and ingress.event_id == WIRE_SEAT_RELEASE_ACTION)
 
 
+#: SLICE B1: the one action name a desktop-local button or runtime action must
+#: carry to activate scheduled-execution authority on this machine.
+SCHEDULE_ACTIVATION_ACTION = "schedule_registry_activate"
+
+
+def may_activate_schedule_authority(ingress) -> bool:
+    """SLICE B1: True only for a genuine minted LOCAL envelope that may lift a
+    schedule registry's restore, ownership-mismatch or unidentified pause.
+    Activation restores UNATTENDED execution authority, so it is desktop-local
+    by construction: typed desktop chat, or a local runtime action / Suspension
+    controls envelope minted for exactly this action. Relayed Telegram text
+    never qualifies (unlike `may_control_pulse`), nor does any other local
+    action name; may_control_suspension is deliberately not reused."""
+    if type(ingress) is not OperatorIngress or ingress._mint is not _MINT:
+        return False
+    if ingress.kind is IngressKind.LOCAL_TEXT_SUBMISSION:
+        return True
+    return (ingress.kind in (IngressKind.LOCAL_RUNTIME_ACTION, IngressKind.LOCAL_SUSPENSION_CONTROL)
+            and ingress.event_id == SCHEDULE_ACTIVATION_ACTION)
+
+
 #: C1-S2: the one action name that may run "Recover from this restore"
 #: (core.suspension.recover_from_archive), minted only by its Suspension
 #: controls button. Typed chat never qualifies (TC2-05).

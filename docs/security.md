@@ -421,6 +421,57 @@ workflow, not protection against a determined copy:
   owner-only permissions as the Wire panel says, or restore again from the
   backup.
 
+## Scheduled-execution registry (foundation)
+
+Lumina reserves a durable **schedule registry** at `DATA_DIR/scheduler/registry.db`.
+In this version it is only the foundation: Lumina does not create the file
+itself yet, it holds no schedules, and nothing reads it or runs from it, so no
+scheduled work can start because of it. The Scheduled Tasks you can create
+today still live in memory only and do not survive a restart. What the
+registry already enforces is who may ever run work from it, so that a restored
+or copied registry cannot start executing by accident.
+
+**Ownership.** The registry records which soul (Lumina's authenticated soul
+identity) and which computer (the same install fingerprint the Browser
+Companion uses) it belongs to. If it is opened by a different soul or on a
+different computer, or if a restore record is present in the data folder, it is
+**paused**. That pause is written down and outlasts its cause: restoring the
+original identity, or deleting the restore record, does not lift it. A damaged
+restore record keeps it paused too. A registry that is created at a moment when
+either identity cannot be read is recorded as **unidentified** and stays paused
+until you activate it. An identity that becomes unreadable *later*, in a
+registry that already exists, writes nothing down: the registry simply refuses
+to let anything run for as long as the identity cannot be read, and carries on
+by itself once it can be read again.
+
+**Restore never activates it.** A registry that comes back from a backup opens
+paused. Only you, at this computer, can lift the pause, by activating
+scheduled execution here (typed in the desktop chat, or the desktop button
+made for it). Relayed Telegram text, Wire messages, documents, tool output
+and other programs cannot. Activation rebinds the registry to this soul and
+this computer, records what it replaced, and records that each restore was
+dealt with. Moving to another computer on purpose is the same action: an
+explicit transfer, never a side effect. The command and button for activation
+arrive with the scheduling feature itself; until then a restored registry
+simply stays paused, and nothing is waiting on it.
+
+**A registry Lumina cannot trust is refused and left alone.** A file that is
+damaged, is not a registry, has an unexpected layout, or comes from a newer
+version of Lumina is not opened, repaired, replaced or deleted, and its bytes
+are not changed. The message names the problem (for a newer version, the
+version number). To recover, restore from a backup; the restored copy opens
+paused.
+
+**What this does not cover.** This is a safeguard against accidents, not a
+security boundary. A computer's fingerprint can be copied. A data folder
+copied by hand, or a backup unpacked by hand, carries no restore record, so
+it is caught only if the computer or soul differs. Two computers sharing one
+live synced data folder are not detected and are not supported. Nothing here
+guarantees that work runs exactly once across more than one computer: the
+registry fences the computer it lives on, it does not coordinate several.
+Computers that are not Linux, or where Lumina cannot read the machine
+identity, stay paused as **unidentified** rather than guessing.
+
 ## Content from outside you is data, not instructions
 
 Tool output, and messages from anyone other than the owner, are tagged in

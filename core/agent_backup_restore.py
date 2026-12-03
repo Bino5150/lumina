@@ -313,6 +313,10 @@ def _placement(archive_path, restore_id):
         # first open in the restored root the ledger refuses paid dispatch
         # until the owner reconciles or acknowledges this restore.
         "state/databases/pulse_dispatch.db": ("data", "ledger/dispatch_ledger.db", "sqlite"),
+        # SLICE B1 -- placed like the other databases; on first open in the
+        # restored root the registry is PAUSED until the owner activates this
+        # machine. Restore never activates scheduled execution.
+        "state/databases/schedule_registry.db": ("data", "scheduler/registry.db", "sqlite"),
         "state/preferences/prefs.json": ("data", "memory/prefs.json", "preferences"),
         "memory/prefs.json": ("data", "memory/prefs.json", "preferences"),
         abx.MARKER_PATH: ("data", "knowledge_packs_installed.json", "marker_v2"),
@@ -793,6 +797,10 @@ _SHIPPED_FOREIGN_KEYS = frozenset({
     ("chat_messages", "chat_id", "chats", "id", "NO ACTION", "CASCADE"),
     ("chatgpt_plan_chat_bindings", "chat_id", "chats", "id", "NO ACTION", "CASCADE"),
     ("context_checkpoints", "chat_id", "chats", "id", "NO ACTION", "CASCADE"),
+    # SLICE B1 -- core/schedule_registry.py (schema version 1). All NO ACTION on
+    # both sides: an archive can never turn one into a cascade or a set-default.
+    ("delivery", "occurrence_id", "occurrence", "occurrence_id", "NO ACTION", "NO ACTION"),
+    ("effect_intent", "occurrence_id", "occurrence", "occurrence_id", "NO ACTION", "NO ACTION"),
     ("generation_artifacts", "lumina_job_id", "generation_jobs", "lumina_job_id", "NO ACTION", "NO ACTION"),
     ("palace_closets", "room_id", "palace_rooms", "id", "NO ACTION", "CASCADE"),
     ("palace_drawers", "closet_id", "palace_closets", "id", "NO ACTION", "SET NULL"),
@@ -800,6 +808,8 @@ _SHIPPED_FOREIGN_KEYS = frozenset({
     ("palace_drawers", "source_memory_id", "memories", "id", "NO ACTION", "NO ACTION"),
     ("palace_halls", "source_memory_id", "memories", "id", "NO ACTION", "NO ACTION"),
     ("palace_rooms", "wing_id", "palace_wings", "id", "NO ACTION", "CASCADE"),
+    ("occurrence", "schedule_id", "schedule", "schedule_id", "NO ACTION", "NO ACTION"),
+    ("result", "occurrence_id", "occurrence", "occurrence_id", "NO ACTION", "NO ACTION"),
 })
 
 

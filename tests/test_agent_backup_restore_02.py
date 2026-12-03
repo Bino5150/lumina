@@ -2129,7 +2129,19 @@ def test_the_foreign_key_allow_list_is_exactly_what_the_runtime_declares(tmp_pat
     with contextlib.closing(sqlite3.connect(db)) as conn:
         declared = {(t, frm, to_t, to, upd, dele) for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
                     for _i, _s, to_t, frm, to, upd, dele, _m in conn.execute(f'PRAGMA foreign_key_list("{t}")')}
-        assert declared == ar._SHIPPED_FOREIGN_KEYS and ar._unshipped_foreign_keys(conn) == []
+        assert ar._unshipped_foreign_keys(conn) == []
+    # SLICE B1: the schedule registry is the other shipped database that declares foreign keys.
+    from core import schedule_registry
+    registry = schedule_registry.ScheduleRegistry(str(tmp_path / "reg-root" / "scheduler" / "registry.db"),
+                                                  data_root=str(tmp_path / "reg-root"),
+                                                  soul_id_provider=lambda: "s", body_fp_provider=lambda: "b")
+    registry.close()
+    with contextlib.closing(sqlite3.connect(tmp_path / "reg-root" / "scheduler" / "registry.db")) as reg_conn:
+        registry_declared = {(t, frm, to_t, to, upd, dele)
+                             for (t,) in reg_conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                             for _i, _s, to_t, frm, to, upd, dele, _m in reg_conn.execute(f'PRAGMA foreign_key_list("{t}")')}
+        assert registry_declared and ar._unshipped_foreign_keys(reg_conn) == []
+    assert declared | registry_declared == ar._SHIPPED_FOREIGN_KEYS and not (declared & registry_declared)
 
 
 def test_acceptance_re_derives_the_foreign_key_rule(v2, target):

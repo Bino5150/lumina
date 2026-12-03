@@ -611,7 +611,7 @@ def _member_fields(logical_id):
     if "rebind_policy" not in policy:
         fields.discard("rebind_policy")
     if logical_id in {"state.databases.lumina_db", "state.telemetry.flight_recorder_db",
-                      "state.databases.pulse_dispatch_db"}:
+                      "state.databases.pulse_dispatch_db", "state.databases.schedule_registry_db"}:
         fields.add("database_metadata")
     if (any(logical_id.startswith("overlay." + family + ".")
             for family in ("personas", "avatars", "voices", "skills", "tool_profiles"))

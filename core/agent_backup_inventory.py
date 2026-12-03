@@ -120,6 +120,9 @@ _CAPTURED_FILES = {
     # PULSE-TRANSPORT-COST-GUARD-01 -- the dispatch ledger (financial state),
     # NOT memory/ledger.db (the regenerated idempotency cache below).
     "ledger/dispatch_ledger.db": ("state.databases.pulse_dispatch_db", "state/databases/pulse_dispatch.db"),
+    # SLICE B1 -- the durable schedule registry (scheduled-execution state;
+    # nothing executes from it yet).
+    "scheduler/registry.db": ("state.databases.schedule_registry_db", "state/databases/schedule_registry.db"),
     "memory/tool_audit.log": ("state.audit.tool_audit_log", "state/audit/tool_audit.log"),
     "memory/pending_actions.json": ("state.audit.pending_actions.json",
                                     "state/audit/pending_actions.json"),
@@ -151,7 +154,15 @@ _DECLARED_SUBTREE_REASONS = {
     "D4": "owner decision D4: forensic quarantine, preserved in place until the owner decides",
 }
 _CONTAINERS = frozenset({"memory", "telemetry", "custom_tools", "projects", "artifacts", "skills",
-                         "ledger"})
+                         "ledger", "scheduler"})
+# SLICE B1: the registry's own verified pre-migration safety copies. Never
+# archived and never restored (a stale copy beside the live registry would be a
+# hazard); never opened by the registry; retention is the owner's. Matched
+# narrowly (exactly this directory, exactly these shapes, plus the ".tmp" a
+# crash mid-copy can leave) so anything else under scheduler/ still blocks as
+# undeclared.
+_REGISTRY_SAFETY_COPY = re.compile(
+    r"scheduler/premigration/registry\.v[0-9]{1,6}\.[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{8}\.(?:db|json)(?:\.tmp)?")
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
@@ -236,9 +247,13 @@ def _classify_file(rel: str) -> tuple:
         reason = ("export collector (reviewed-key allowlist; other keys omitted)"
                   if rel == "memory/prefs.json" else "export collector")
         return CAPTURED, reason, logical, archive
-    for db in ("memory/lumina.db", "telemetry/flight_recorder.db", "ledger/dispatch_ledger.db"):
+    for db in ("memory/lumina.db", "telemetry/flight_recorder.db", "ledger/dispatch_ledger.db",
+               "scheduler/registry.db"):
         if rel in (db + s for s in _SIDECARS):
             return CAPTURED, f"folded into the {db} SQLite snapshot", None, None
+    if _REGISTRY_SAFETY_COPY.fullmatch(rel):
+        return (EPHEMERAL, "schedule registry migration safety copy; never archived, never restored, "
+                           "retention is the owner's", None, None)
     if rel == "memory/ledger.db" or rel in ("memory/ledger.db" + s for s in _SIDECARS):
         return REGENERATED, "ledger is regenerated empty; content never read", None, None
     if len(parts) == 2 and parts[0] == "memory" and _PREFS_TMP.fullmatch(parts[1]):

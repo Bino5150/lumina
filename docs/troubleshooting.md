@@ -332,6 +332,18 @@ mid-way, may still have reached the provider and been charged. Lumina counts
 it at its full reservation, permanently. If your provider's usage page shows
 it was not charged, `/pulse resolve <receipt> uncharged` records that.
 
+## Schedule registry will not open
+
+The schedule registry (`DATA_DIR/scheduler/registry.db`) holds no schedules in
+this version and nothing runs from it, so nothing you use is affected by a
+refusal. It is refused, never repaired, replaced or deleted, when the file is
+damaged, is not a registry, has an unexpected layout, is a link, or comes from
+a newer version of Lumina (the message names that version). Its bytes are left
+exactly as they were. To recover, restore from a backup. A registry that
+arrives by restore or by being moved opens **paused** and stays paused until
+you activate scheduled execution on this computer
+([Security](security.md#scheduled-execution-registry-foundation)).
+
 ## Something doesn't match this manual
 
 This manual is written directly from the current release's source, not

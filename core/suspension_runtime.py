@@ -210,6 +210,35 @@ def runtime_id() -> Optional[str]:
         return _runtime_id
 
 
+def soul_id(data_dir=None) -> Optional[str]:
+    """The AUTHENTICATED soul id of this process's open suspension store, or
+    None (SUBAGENT-AND-SCHEDULED-EXECUTION-RESTORATION-01, Slice B1).
+
+    This is the one narrow, read-only accessor other subsystems use to learn
+    which soul a data root belongs to, so none of them re-reads the pin file
+    itself. The id is the open store's own `soul_id`, which `open_store`
+    already authenticated against the pin and the store's meta row; it is
+    returned ONLY while this runtime is ACTIVE with a fault-free store.
+    Not started, uninitialized, faulted or awaiting recovery all give None
+    (fail closed: a caller that cannot learn the soul must not guess one).
+
+    With `data_dir`, the id is returned only if this runtime is bound to that
+    same data root (compared by real path), so a registry under one root can
+    never be bound to another root's soul. Never raises, never does I/O."""
+    with _lock:
+        store, state, bound = _store, _state, _data_dir
+    if state is not State.ACTIVE or store is None or store.fault is not None:
+        return None
+    if data_dir is not None:
+        try:
+            if bound is None or os.path.realpath(os.fspath(data_dir)) != os.path.realpath(bound):
+                return None
+        except (OSError, TypeError, ValueError):
+            return None
+    value = getattr(store, "soul_id", None)
+    return value if isinstance(value, str) and value else None
+
+
 # ---------------------------------------------------------------------------
 # Listeners (the desktop marshals these onto its own thread)
 # ---------------------------------------------------------------------------

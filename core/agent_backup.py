@@ -1591,6 +1591,20 @@ _CANONICAL_MEMBER_POLICY = {
         "portable": "PORTABLE",
         "restore_policy": "overwrite_atomic",
     },
+    # SLICE B1 -- the durable schedule registry (scheduled-execution
+    # definitions and history). FOUNDATION ONLY: nothing executes from it yet.
+    # Optional: present once the registry exists; archives made before it
+    # still verify. Captured with the same Online Backup snapshot as the other
+    # databases; restore places it and it then opens PAUSED until the owner
+    # activates this machine (core/schedule_registry.py). Restore never
+    # activates scheduled execution.
+    "state.databases.schedule_registry_db": {
+        "archive_path": "state/databases/schedule_registry.db",
+        "required": False, "state_class": "REQUIRED_AGENT_STATE",
+        "content_kind": "sqlite_database",
+        "portable": "PORTABLE",
+        "restore_policy": "overwrite_atomic",
+    },
     "state.preferences.prefs_json": {
         "archive_path": "state/preferences/prefs.json",
         "required": True, "state_class": "REQUIRED_AGENT_STATE",
@@ -1924,6 +1938,22 @@ _PULSE_DISPATCH_LEDGER_REQUIRED_TABLES = {
     "dispatch": {"receipt_id", "incarnation", "state", "lane", "expo_u", "expo_t"},
     "breaker": {"lane", "consecutive", "open"},
     "event": {"event_uid", "kind"},
+    "restore_disposition": {"restore_id", "disposition"},
+}
+# SLICE B1 -- tables core/schedule_registry.py creates on first open (schema
+# version 1); the meta row kind is checked too. The verifier checks a SUBSET
+# and never the schema version: the registry itself refuses a version it
+# cannot open, by name, at open time.
+_SCHEDULE_REGISTRY_REQUIRED_TABLES = {
+    "meta": {"key", "value"},
+    "schedule": {"schedule_id", "name", "state", "authorization", "revision"},
+    "occurrence": {"occurrence_id", "schedule_id", "seq", "due_at", "state",
+                   "claim_runtime_id", "claim_hostname", "claim_boot_id"},
+    "result": {"occurrence_id", "body"},
+    "effect_intent": {"intent_id", "occurrence_id", "ordinal", "args_hash"},
+    "delivery": {"delivery_id", "occurrence_id", "channel", "state"},
+    "event": {"event_uid", "kind"},
+    "owner_binding": {"id", "soul_id", "body_fp", "activation"},
     "restore_disposition": {"restore_id", "disposition"},
 }
 _FLIGHT_RECORDER_DB_REQUIRED_TABLES = {
@@ -3771,6 +3801,34 @@ def _collect_database_members(data_dir: str, staging_root: str, canonical_data_r
             "state_class": "REQUIRED_AGENT_STATE",
             "content_kind": "sqlite_database",
             "archive_path": "state/databases/pulse_dispatch.db",
+            "staged_path": staged,
+            "data": data,
+            "required": False,
+            "portable": "PORTABLE",
+            "restore_policy": "overwrite_atomic",
+            "database_metadata": _sqlite_metadata_from_bytes(data),
+        })
+    # SLICE B1 -- the schedule registry, when it exists (scheduler/registry.db).
+    # A path-only reference: this module never imports the registry.
+    schedule_registry_db = os.path.join(data_dir, "scheduler", "registry.db")
+    if os.path.exists(schedule_registry_db):
+        ok, reason, existence_failure, identity = _verify_sqlite_source_identity(
+            schedule_registry_db, canonical_data_root, forbidden_identities)
+        if not ok:
+            raise AgentBackupError(
+                f"schedule registry database failed its trust-boundary check ({reason}): "
+                f"{schedule_registry_db}")
+        staged = os.path.join(staging_root, "state", "databases", "schedule_registry.db")
+        data = _snapshot_sqlite(schedule_registry_db, staged, canonical_data_root, credentials_identity,
+                                identity, budget=budget,
+                                **({"_forbidden_identities": forbidden_identities}
+                                   if hasattr(forbidden_identities, "reject_sqlite_sources") else {}))
+        _require_immediate_sqlite_validity(data, "schedule_registry", schedule_registry_db)
+        members.append({
+            "logical_id": "state.databases.schedule_registry_db",
+            "state_class": "REQUIRED_AGENT_STATE",
+            "content_kind": "sqlite_database",
+            "archive_path": "state/databases/schedule_registry.db",
             "staged_path": staged,
             "data": data,
             "required": False,
@@ -5797,6 +5855,7 @@ _SQLITE_ROLE_BY_LOGICAL_ID = {
     "state.databases.lumina_db": "lumina_db",
     "state.telemetry.flight_recorder_db": "flight_recorder_db",
     "state.databases.pulse_dispatch_db": "pulse_dispatch_ledger",
+    "state.databases.schedule_registry_db": "schedule_registry",
 }
 
 
@@ -5864,6 +5923,18 @@ def _verify_sqlite_payload(data: bytes, role: str | None = None) -> tuple[bool, 
                         f"archived bytes do not match the Pulse dispatch ledger's schema "
                         f"({reason}) -- a healthy SQLite file that isn't actually "
                         f"dispatch_ledger.db is still an invalid Agent Backup"
+                    )
+            elif role == "schedule_registry":
+                ok, reason = _verify_role_schema(conn, _SCHEDULE_REGISTRY_REQUIRED_TABLES)
+                if ok:
+                    kind = conn.execute("SELECT value FROM meta WHERE key='kind'").fetchone()
+                    ok = kind is not None and kind[0] == "schedule_registry"
+                    reason = "" if ok else "meta kind is not schedule_registry"
+                if not ok:
+                    return False, (
+                        f"archived bytes do not match the schedule registry's schema "
+                        f"({reason}) -- a healthy SQLite file that isn't actually "
+                        f"registry.db is still an invalid Agent Backup"
                     )
         except sqlite3.Error as e:
             return False, f"archived SQLite payload failed quick_check: {e}"
