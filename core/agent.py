@@ -23,6 +23,7 @@ from core import suspension as suspension_core
 from core import suspension_runtime
 from core import turn_recovery
 from core import dispatch_ledger
+from core import context_measurement, request_affinity
 from core.backend_identity import (
     LaneFuelViolation,
     OperationKind,
@@ -1265,10 +1266,14 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
         agent, "provider.dispatch", turn_id=turn_id, chat_id=chat_id,
         backend=getattr(_llm, "name", None),
         model=_configured_model() if callable(_configured_model) else None,
-        fields={**dispatch_fields, **_provider_routing_fields(_llm),
+        fields={"dispatch_id": getattr(pulse_admission, "dispatch_id", None),
+                **dispatch_fields, **_provider_routing_fields(_llm),
                 **_identity_fields(agent, OperationKind.FOREGROUND_CHAT)},
     )
     pulse_settled = False
+    measurement_token = context_measurement.begin_request(
+        agent, pulse_admission, chat_kwargs.get("messages") or [],
+        chat_kwargs.get("tools"), phase=phase)
     try:
         response = agent.llm.chat(**chat_kwargs)
         pulse_settled = True
@@ -1280,6 +1285,8 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
         if not pulse_settled:
             pulse_settled = True
             if _cancel_requested(cancel_event) or isinstance(e, emergency_stop.EmergencyStopError):
+                context_measurement.observe_usage(
+                    agent, pulse_admission, None, outcome=dispatch_ledger.CANCELLED_UNKNOWN)
                 dispatch_ledger.finish(pulse_admission, dispatch_ledger.CANCELLED_UNKNOWN,
                                        exception_type=type(e).__name__, urgent=True)
             else:
@@ -1367,9 +1374,12 @@ def _provider_chat_or_error(agent, chat_kwargs: dict, cancel_event, tools_used_t
         return None, err
     finally:
         if not pulse_settled:
+            context_measurement.observe_usage(
+                agent, pulse_admission, None, outcome=dispatch_ledger.CANCELLED_UNKNOWN)
             # A non-Exception exit (KeyboardInterrupt, SystemExit, ...) while
             # the request was in flight: urgent, never waits on the ledger.
             dispatch_ledger.finish(pulse_admission, dispatch_ledger.CANCELLED_UNKNOWN, urgent=True)
+        context_measurement.end_request(measurement_token)
         release_suspension_lease()
 
 
@@ -1387,6 +1397,7 @@ def _response_usage(agent, response):
 def _pulse_finish(agent, admission, outcome, *, usage=None, http_status=None, exception_type=None,
                   turn_id=None, chat_id=None) -> None:
     """Settle one dispatch and record a breaker that just opened."""
+    context_measurement.observe_usage(agent, admission, usage, outcome=outcome)
     info = dispatch_ledger.finish(admission, outcome, usage=usage, http_status=http_status,
                                   exception_type=exception_type)
     if info and info.get("breaker_opened"):
@@ -3281,16 +3292,17 @@ class LuminaAgent:
                             "chat_id": chat_id,
                         },
                     ):
-                        result = LuminaAgent._chat_impl(
-                            self, user_input, source=source, chat_id=chat_id,
-                            cancel_event=cancel_event, reasoning_effort=reasoning_effort,
-                            turn_id=turn_id, turn_started_at=turn_started_at,
-                            turn_telemetry=turn_telemetry,
-                            vision_route_ctx=vision_route_ctx,
-                            attachments=attachments,
-                            approval_event_id=approval_event_id,
-                            recovery=recovery,
-                        )
+                        with request_affinity.foreground(self, chat_id=chat_id, source=source):
+                            result = LuminaAgent._chat_impl(
+                                self, user_input, source=source, chat_id=chat_id,
+                                cancel_event=cancel_event, reasoning_effort=reasoning_effort,
+                                turn_id=turn_id, turn_started_at=turn_started_at,
+                                turn_telemetry=turn_telemetry,
+                                vision_route_ctx=vision_route_ctx,
+                                attachments=attachments,
+                                approval_event_id=approval_event_id,
+                                recovery=recovery,
+                            )
                         duration_s = time.monotonic() - turn_started_at
                         if is_error_response(result):
                             _fr_machine(self, "turn.failed", turn_id=turn_id, chat_id=chat_id,
@@ -4579,6 +4591,7 @@ class LuminaAgent:
         pulse_admission = None
         pulse_settled = False
         pulse_usage = None
+        measurement_token = None
         completed_terminal = False
         terminal_fields = {}
         in_think = False
@@ -4681,6 +4694,9 @@ class LuminaAgent:
                 pulse_refusal = dispatch_ledger.Refusal(dispatch_ledger.R_UNAVAILABLE)
             if pulse_refusal is not None:
                 return _pulse_refusal_error(self, pulse_refusal, (), turn_id=turn_id)
+            measurement_token = context_measurement.begin_request(
+                self, pulse_admission, messages, None,
+                phase="reconciliation" if not retain_partial_on_cancel else "final_stream")
             final_request_dispatch_at = time.monotonic()
             stream = iter(self.llm.chat_stream(
                 messages=messages,
@@ -4863,10 +4879,14 @@ class LuminaAgent:
             return err
         finally:
             if pulse_admission is not None and not pulse_settled:
+                context_measurement.observe_usage(
+                    self, pulse_admission, None, outcome=dispatch_ledger.CANCELLED_UNKNOWN)
                 # Cancellation, E-stop or any other exit while the stream was
                 # in flight: urgent, never waits on the ledger; a failed write
                 # leaves the SENT row as the durable unresolved reservation.
                 dispatch_ledger.finish(pulse_admission, dispatch_ledger.CANCELLED_UNKNOWN, urgent=True)
+            if measurement_token is not None:
+                context_measurement.end_request(measurement_token)
             if release_stream_lease is not None:
                 release_stream_lease()
 

@@ -30,6 +30,18 @@ SECRET_KEY_MARKERS = (
     "private_key",
 )
 
+# C0: exact Reforge SIZE counters only. This is not an exemption for arbitrary
+# token-named fields, numeric-looking strings, bools, containers or credentials.
+NUMERIC_SIZE_KEYS = frozenset({
+    "pre_estimated_tokens", "post_estimated_tokens",
+    "old_estimated_tokens", "new_estimated_tokens",
+})
+
+
+def is_numeric_size(key, value) -> bool:
+    return (key in NUMERIC_SIZE_KEYS and type(value) is int
+            and 0 <= value <= 2**63 - 1)
+
 # TELEGRAM-BOT-TOKEN-LOG-01: a Telegram Bot API token is "<bot id>:<35-char
 # secret>", and the Bot API carries it in the request URL path
 # (https://api.telegram.org/bot<TOKEN>/<method>) rather than a header, so any

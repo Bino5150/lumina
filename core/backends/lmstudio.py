@@ -6,6 +6,7 @@ Default port: 1234
 import json
 import time
 import requests
+from core.context_measurement import observe_transport_payload
 from typing import Optional, Generator
 from .base import (BaseLLMBackend, BackendStreamTelemetry, ModelDiscoveryOutcome,
                     ModelDiscoveryResult, ToolChoiceMode, provider_http_error,
@@ -523,6 +524,7 @@ class LMStudioBackend(BaseLLMBackend):
         base_url = validate_base_url(self.base_url, self.display_name)
         resp = None  # BACKEND-ERROR-01: bound-checkable for the HTTPError handler
         try:
+            observe_transport_payload(payload)
             resp = requests.post(
                 join_endpoint(base_url, "chat/completions"),
                 headers=self.headers, json=payload,
@@ -662,6 +664,7 @@ class LMStudioBackend(BaseLLMBackend):
         timing = _ChatCompletionsStreamTiming(request_started_at)
         resp = None  # BACKEND-ERROR-01: bound-checkable for the HTTPError handler
         try:
+            observe_transport_payload(streamed_payload)
             resp = requests.post(
                 join_endpoint(base_url, "chat/completions"),
                 headers=self.headers, json=streamed_payload,
@@ -893,6 +896,7 @@ class LMStudioBackend(BaseLLMBackend):
         base_url = validate_base_url(self.base_url, self.display_name)
         resp = None  # BACKEND-ERROR-01: bound-checkable for the HTTPError handler
         try:
+            observe_transport_payload(payload)
             resp = requests.post(
                 join_endpoint(base_url, "chat/completions"),
                 headers=self.headers, json=payload,

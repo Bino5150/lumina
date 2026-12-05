@@ -1161,3 +1161,31 @@ def test_the_holder_refuses_an_unreadable_tool_list_after_consuming_the_offer():
                            estop_epoch=record.estop_epoch, verify_token=lambda token: None,
                            enabled_tools=None, project=record.project, live_authority=record.authority)
     assert outcome == TR.Refusal(TR.AUTHORITY_UNREADABLE) and holder.current(CHAT) is None
+
+
+def test_c1_native_recovery_preserves_foreground_affinity_without_replay(monkeypatch):
+    """The actual turn wrapper carries one compatible hint across recovery WORK/gate."""
+    from core import request_affinity as affinity
+    monkeypatch.setattr(R, "soul_id", lambda root: "synthetic-soul")
+    monkeypatch.setattr(R, "runtime_id", lambda: "synthetic-runtime")
+    monkeypatch.setattr(TR, "capture_authority", lambda c,i: (("image_draft_approvals", frozenset()),
+        ("telegram_remote_access", (False, None))))
+    llm = _LLM([TLS])
+    llm.name = "openrouter"
+    llm.base_url = "https://openrouter.ai/api/v1"
+    llm.headers = {"Authorization": "synthetic-account"}
+    llm.get_model = lambda: llm.model
+    llm.provider_routing_summary = lambda: None
+    seen = []
+    original = llm.chat
+    def capture(**kwargs):
+        seen.append(affinity.session_id(llm))
+        return original(**kwargs)
+    llm.chat = capture
+    fake, executed = _agent(llm)
+    assert is_error_response(_turn(fake))
+    assert affinity._SCOPE.get() is None
+    assert _resume(fake, *_done("recovered")) == "recovered"
+    assert len(seen) == 3 and len(set(seen)) == 1 and seen[0].startswith("lc1_")
+    assert affinity._SCOPE.get() is None
+    assert executed == [] and len(_users(fake)) == 1

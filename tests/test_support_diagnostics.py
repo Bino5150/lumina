@@ -474,6 +474,11 @@ def test_vocabulary_covers_shipped_emitter_literals():
     """
     root = Path(__file__).resolve().parents[1]
     files = subprocess.check_output(["git", "-C", str(root), "ls-files", "--", "*.py"], text=True).splitlines()
+    # New C0 modules are intentionally uncommitted during candidate review.
+    # Include this one known emitter even before it enters Git's inventory.
+    c0 = "core/context_measurement.py"
+    if (root / c0).exists() and c0 not in files:
+        files.append(c0)
     events = set()
     values = defaultdict(set)
     def literals(node):
@@ -491,7 +496,7 @@ def test_vocabulary_covers_shipped_emitter_literals():
                 continue
             fn = call.func.id if isinstance(call.func, ast.Name) else call.func.attr if isinstance(call.func, ast.Attribute) else ""
             position = 0 if fn in ("record_machine_event", "record_model_expression") else None
-            if fn in ("_fr_machine", "_fr_model") or (name == "core/context_rebuild.py" and fn == "_emit"):
+            if fn in ("_fr_machine", "_fr_model") or (name in ("core/context_rebuild.py", "core/context_measurement.py") and fn == "_emit"):
                 position = 1
             if (name, fn) in (("core/chrome_companion_hub.py", "_record"), ("core/chatgpt_auth/session.py", "_emit")):
                 position = 0
@@ -508,6 +513,28 @@ def test_vocabulary_covers_shipped_emitter_literals():
                 for kw in call.keywords:
                     if kw.arg == "reason":
                         values["reason"].update(literals(kw.value))
+        if name == "core/context_measurement.py":
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Dict):
+                    for key, value in zip(node.keys, node.values):
+                        if isinstance(key, ast.Constant) and key.value in sd.ENUM_FIELDS:
+                            # _count() uses nested "state" internally; emitted
+                            # flat fields are native_*_state, not root state.
+                            targets = ([k for k in sd.ENUM_FIELDS if k.startswith("native_") and k.endswith("_state")]
+                                       if key.value == "state" else [key.value])
+                            for target in targets:
+                                values[target].update(literals(value))
+                if isinstance(node, ast.Call):
+                    for kw in node.keywords:
+                        if kw.arg in sd.ENUM_FIELDS:
+                            targets = ([k for k in sd.ENUM_FIELDS if k.startswith("native_") and k.endswith("_state")]
+                                       if kw.arg == "state" else [kw.arg])
+                            for target in targets:
+                                values[target].update(literals(kw.value))
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "PHASES" for t in node.targets):
+                    values["phase"].update(ast.literal_eval(node.value.args[0]))
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "USAGE_BASES" for t in node.targets):
+                    values["native_usage_basis"].update(ast.literal_eval(node.value.args[0]))
         if name == "core/tool_profiles.py":
             tiers = next(n.value for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "TOOL_TIERS" for t in n.targets))
             values["tool_tier"].update(ast.literal_eval(tiers).values())
@@ -525,3 +552,33 @@ def test_vocabulary_covers_shipped_emitter_literals():
     assert events <= sd.EVENT_TYPES, f"Unclassified shipped events: {sorted(events - sd.EVENT_TYPES)}"
     for field, emitted in values.items():
         assert emitted <= sd.ENUM_FIELDS[field], f"Unclassified {field}: {sorted(emitted - sd.ENUM_FIELDS[field])}"
+
+
+def test_c0_unclassified_event_mutant_is_rejected(monkeypatch):
+    """Removing C0's classification must make the real source guard fail."""
+    monkeypatch.setattr(sd, "EVENT_TYPES", sd.EVENT_TYPES - {"context.request"})
+    with pytest.raises(AssertionError, match="context.request"):
+        test_vocabulary_covers_shipped_emitter_literals()
+
+
+def test_c0_safe_measurements_export_without_ids_or_private_structures(recorder, tmp_path):
+    root, db, conn, add = recorder
+    add(event_type="context.usage", fields={
+        "phase": "utility", "dispatch_outcome": "settled_complete",
+        "dispatch_outcome_basis": "caller_classification",
+        "native_input_count": 100, "native_input_state": "reported",
+        "native_cache_read_count": 0, "native_cache_read_state": "reported",
+        "native_cache_write_count": None, "native_cache_write_state": "missing",
+        "dispatch_id": "private-dispatch-id", "request_fingerprint": "private-fingerprint",
+        "components": {"private preference label": "private memory"},
+    })
+    out = tmp_path / "c0.zip"
+    sd.export_support_diagnostics(out, data_dir=root, now=NOW)
+    _, payload = bundle(out)
+    row = json.loads(payload["flight-recorder.jsonl"])
+    assert row["event_type"] == "context.usage"
+    assert row["fields"]["native_cache_read_count"] == 0
+    assert row["fields"]["native_cache_write_state"] == "missing"
+    assert "native_cache_write_count" not in row["fields"]
+    assert "private-" not in payload["flight-recorder.jsonl"].decode()
+    assert "private memory" not in str(payload)

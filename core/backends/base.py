@@ -844,16 +844,22 @@ class BaseLLMBackend(ABC):
         if refusal is not None:
             self.last_utility_failure_class = "refused"
             raise PulseRefused(refusal.text)
+        from core import context_measurement, request_affinity
+        measurement_token = context_measurement.begin_request(
+            None, admission, messages, None, phase="utility")
         settled = False
         try:
-            response = self.chat(messages=messages, tools=None,
-                                  temperature=temperature, max_tokens=max_tokens,
-                                  disable_thinking=True)
+            with request_affinity.isolated():
+                response = self.chat(messages=messages, tools=None,
+                                     temperature=temperature, max_tokens=max_tokens,
+                                     disable_thinking=True)
             settled = True
             try:
                 usage = (self.extract_response_telemetry(response) or {}).get("usage")
             except Exception:
                 usage = None
+            context_measurement.observe_usage(None, admission, usage,
+                                               outcome=dispatch_ledger.SETTLED_COMPLETE)
             dispatch_ledger.finish(admission, dispatch_ledger.SETTLED_COMPLETE,
                                    usage=usage if isinstance(usage, dict) else None)
         except Exception as exc:
@@ -862,12 +868,16 @@ class BaseLLMBackend(ABC):
                 outcome, http_status = dispatch_ledger.classify_exception(exc)
                 self.last_utility_failure_class = (
                     "transport" if outcome == dispatch_ledger.TRANSPORT_UNKNOWN else "error")
+                context_measurement.observe_usage(None, admission, None, outcome=outcome)
                 dispatch_ledger.finish(admission, outcome, http_status=http_status,
                                        exception_type=type(exc).__name__)
             raise
         finally:
             if not settled:
+                context_measurement.observe_usage(None, admission, None,
+                                                   outcome=dispatch_ledger.CANCELLED_UNKNOWN)
                 dispatch_ledger.finish(admission, dispatch_ledger.CANCELLED_UNKNOWN, urgent=True)
+            context_measurement.end_request(measurement_token)
         return self.extract_message(response)
 
     @staticmethod

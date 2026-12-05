@@ -432,3 +432,37 @@ def test_missing_usage_never_fabricates_zero_or_partial_total(tmp_path):
     assert "input_count" not in fields
     assert "output_count" not in fields
     assert "total_count" not in fields
+
+
+def test_c1_actual_turn_keeps_affinity_through_work_gate_and_final(tmp_path, monkeypatch):
+    from core import request_affinity as affinity, suspension_runtime, turn_recovery
+    monkeypatch.setattr(suspension_runtime, "soul_id", lambda root: "synthetic-soul")
+    monkeypatch.setattr(suspension_runtime, "runtime_id", lambda: "synthetic-runtime")
+    monkeypatch.setattr(turn_recovery, "capture_authority", lambda c,i: ())
+    llm = _OpenRouterShapedLLM(turns=[
+        {"tool_calls": [_tc("tool_a", "c1-read")]},
+        {"content": "", "termination": TerminationStatus.COMPLETE},
+        {"tool_calls": [_tc(FINISH_TOOL_WORK_NAME, "c1-finish")]},
+    ], stream_scripts=[["synthetic final", BackendStreamTelemetry({
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2}})]])
+    llm.base_url = "https://openrouter.ai/api/v1"
+    llm.headers = {"Authorization": "synthetic-account"}
+    llm.provider_routing_summary = lambda: None
+    seen = []
+    original_chat, original_stream = llm.chat, llm.chat_stream
+    def capture_chat(*args, **kwargs):
+        seen.append(affinity.session_id(llm))
+        return original_chat(*args, **kwargs)
+    def capture_stream(*args, **kwargs):
+        seen.append(affinity.session_id(llm))
+        yield from original_stream(*args, **kwargs)
+    llm.chat, llm.chat_stream = capture_chat, capture_stream
+    agent, callbacks = _agent_for_telemetry(llm, tmp_path)
+    assert LuminaAgent.chat(agent, "synthetic task", chat_id=1) == "synthetic final"
+    assert len(seen) == 4 and len(set(seen)) == 1 and seen[0].startswith("lc1_")
+    assert affinity._SCOPE.get() is None
+    conn = sqlite3.connect(agent.flight_recorder.db_path)
+    phases = [json.loads(row[0])["phase"] for row in conn.execute(
+        "SELECT fields_json FROM events WHERE event_type='context.usage' ORDER BY seq")]
+    conn.close()
+    assert phases == ["work", "work", "gate", "final_stream"]

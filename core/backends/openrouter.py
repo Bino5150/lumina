@@ -643,6 +643,12 @@ class OpenRouterBackend(LMStudioBackend):
                 f"OpenRouter provider routing in prefs.json is invalid; request not sent: {e}") from e
         if routing is not None:
             payload["provider"] = routing
+        # C1: canonical OpenRouter capability only, with request-local scope.
+        # This routing hint never changes tools, roles, routes or fallbacks.
+        from core.request_affinity import session_id
+        affinity = session_id(self)
+        if affinity is not None:
+            payload["session_id"] = affinity
 
     def provider_routing_summary(self) -> Optional[dict]:
         """The routing this backend will request, for provider.dispatch

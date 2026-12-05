@@ -232,7 +232,12 @@ def test_openrouter_utility_wire_payload_is_provider_valid(monkeypatch):
     result = backend.complete_utility("name this chat", prefill="TITLE:", max_tokens=30)
 
     assert result == "Neon Skyline"
-    assert payloads[0] == {
+    # C1 isolates this utility request with OpenRouter's supported opaque hint.
+    payload = dict(payloads[0])
+    hint = payload.pop("session_id")
+    assert hint.startswith("lc1i_") and len(hint) == 69
+    assert set(hint[5:]) <= set("0123456789abcdef")
+    assert payload == {
         "model": "meta-llama/llama-3.1-8b-instruct:free",
         "messages": [
             {"role": "user", "content": "name this chat"},

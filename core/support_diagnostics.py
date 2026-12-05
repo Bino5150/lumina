@@ -65,6 +65,7 @@ chatgpt.refresh.started chrome_companion.connection chrome_companion.hub
 chrome_companion.request chrome_companion.response_dropped
 completion_candidate.accepted completion_candidate.created
 completion_candidate.discarded completion_candidate.reconciled
+context.request context.usage
 context.inventory.snapshot context.rebuild.compile_finished
 context.rebuild.compile_started context.rebuild.finished context.rebuild.rejected
 context.rebuild.requested context.reconstruction.rejected
@@ -90,8 +91,8 @@ ENUM_FIELDS = {
         APIError APIConnectionError APITimeoutError RateLimitError AuthenticationError
         BadRequestError InternalServerError OperationalError DatabaseError
         JSONDecodeError CancelledError SSLError""".split()),
-    "phase": frozenset(("work", "gate", "final", "stream")),
-    "stage": frozenset(("initial_request", "tool_continuation", "turn_start", "claim")),
+    "phase": frozenset(("work", "gate", "final", "stream", "final_stream", "reconciliation", "utility", "unknown")),
+    "stage": frozenset(("initial_request", "tool_continuation", "turn_start", "claim", "backend_call", "transport_payload")),
     "reason": frozenset(("exception", "error_sentinel", "emergency_stop", "cooperative_stop",
                          "suspension", "clean", "crash", "trailing_assistant_message",
                          "gate_finish", "gate_contract_violated", "continue_tool_work",
@@ -120,6 +121,16 @@ ENUM_FIELDS = {
     "finish_reason": frozenset(("stop", "length", "tool_calls", "end_turn", "max_tokens",
                                 "content_filter", "error", "complete", "incomplete", "unknown")),
 }
+# C0: only fixed event vocabulary leaves the local Recorder in support ZIPs.
+ENUM_FIELDS["native_usage_basis"] = frozenset({"adapter_presence", "responses_zero_filled"})
+ENUM_FIELDS["usage_stage"] = frozenset({"adapter_normalized_pre_ledger"})
+ENUM_FIELDS["projection_state"] = frozenset({"legacy_no_manifest"})
+ENUM_FIELDS["invalidation_state"] = frozenset({"not_implemented"})
+ENUM_FIELDS["dispatch_outcome_basis"] = frozenset({"caller_classification"})
+ENUM_FIELDS["dispatch_outcome"] = frozenset({"settled_complete", "settled_usage_missing", "rejected_http",
+    "transport_unknown", "cancelled_unknown", "error_unknown", "crash_unknown", "released_unsent"})
+for _component in ("input", "cache_read", "cache_write", "output", "reasoning_subset", "uncached_input"):
+    ENUM_FIELDS["native_" + _component + "_state"] = frozenset({"reported", "missing", "invalid", "derived", "unavailable", "presence_unknown"})
 ENUM_FIELDS["error_type"] = ENUM_FIELDS["exception_type"]
 ENUM_FIELDS["cause_type"] = ENUM_FIELDS["exception_type"]
 NUMERIC_FIELDS = frozenset("""duration_s duration_ms elapsed_s limit_s start_ts
@@ -127,6 +138,11 @@ batch_ordinal call_ordinal tool_call_count response_chars output_count
 reasoning_output_count output_limit think_step executed_calls stale_streak
 write_stale_streak admitted_tool_calls tool_iteration_limit source_round commentary_rounds
 attempt next_attempt max_attempts attempts_run partial_final_chars active_elapsed_s""".split())
+NUMERIC_FIELDS |= frozenset({"message_count", "schema_count", "messages_canonical_bytes",
+    "schemas_canonical_bytes", "transport_json_bytes", "affinity_version",
+    "pre_estimated_tokens", "post_estimated_tokens", "old_estimated_tokens", "new_estimated_tokens"})
+NUMERIC_FIELDS |= frozenset("native_" + name + "_count" for name in
+    ("input", "cache_read", "cache_write", "output", "reasoning_subset", "uncached_input"))
 BOOL_FIELDS = frozenset(("success", "skipped", "request_streamed", "candidate_pending"))
 
 README = """Lumina Support Diagnostics (schema 1)

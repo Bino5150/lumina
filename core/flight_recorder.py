@@ -125,6 +125,7 @@ _INDEX_SQL = (
 from core.redaction import SECRET_KEY_MARKERS as _SECRET_KEY_MARKERS
 from core.redaction import SECRET_VALUE_RE as _SECRET_VALUE_RE
 from core.redaction import redact_secret_shapes as _redact_value_shapes
+from core.redaction import is_numeric_size as _is_numeric_size
 
 _IMAGE_CONTENT_TYPES = frozenset({"image", "image_url", "input_image", "inline_data"})
 _CHAT_ROLES = frozenset({"user", "assistant", "system", "tool"})
@@ -182,6 +183,9 @@ def _sanitize_fields(fields: dict, depth: int = 0) -> dict:
     out = {}
     for k, v in fields.items():
         key = str(k)
+        if _is_numeric_size(key, v):
+            out[key] = v
+            continue
         if any(marker in key.lower() for marker in _SECRET_KEY_MARKERS):
             out[key] = "[REDACTED]"
             continue

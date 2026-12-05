@@ -96,10 +96,11 @@ def posts(monkeypatch):
 @pytest.fixture
 def mismatch_events(monkeypatch):
     events = []
-    monkeypatch.setattr(
-        flight_recorder, "record_machine_event",
-        lambda event_type, **kw: events.append((event_type, kw)),
-    )
+    def record_mismatch(event_type, **kw):
+        if event_type == "backend.capability_mismatch":
+            events.append((event_type, kw))
+
+    monkeypatch.setattr(flight_recorder, "record_machine_event", record_mismatch)
     return events
 
 

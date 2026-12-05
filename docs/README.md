@@ -27,6 +27,7 @@ for the full model.
 - [Settings](settings.md) — every Settings tab, backend switching, reasoning control
 - [Memory](memory.md) — MemPalace, Dreaming, My Human, Context Compaction, `/context reforge`, Chat History, Knowledge Base, Backup
 - [Reforge](reforge.md) — the transactional context-reconstruction architecture behind `/context reforge` (alias `/context rebuild`), including empirical validation results
+- [Context Measurements & Affinity](context-measurement-and-affinity.md) — private size/usage measurements and scoped OpenRouter routing hints
 - [Multimodal](multimodal.md) — Voice (TTS), Speech Input (STT), Vision, Image Generation
 - [Browser Companion](browser-companion.md) — the Chrome bridge's authorization model
 - [Channels](channels.md) — Telegram, Discord, the optional AIvengers Wire listener, and Wire conversations
