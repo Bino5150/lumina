@@ -749,6 +749,31 @@ class WireAutonomy:
         chain.reverse()
         return chain
 
+    @staticmethod
+    def _record_turn_started(message: Any) -> None:
+        """R-F3-1: note, in the local Flight Recorder, that an autonomous Wire turn
+        is about to start and which peer-chosen channel it came from.
+
+        Evidence only. The event means "a Wire execution attempt started" and
+        nothing more: not a dispatch, a spend, a success or a settlement. The
+        channel is recorded as a bounded label (``core.peer_label``), never as raw
+        peer text; it is read by nothing that decides admission, mission,
+        suspension or expenditure (the mission stays the fixed ``MISSION_CHANNEL``)
+        and it is NOT added to the prompt or to any argument of the turn. The
+        support-diagnostics export leaves the field out. Any failure here is
+        swallowed: a diagnostic must never break a turn.
+        """
+        try:
+            from core import flight_recorder
+            from core.peer_label import bounded_label
+
+            flight_recorder.record_machine_event(
+                "wire.autonomy.turn_started",
+                fields={"wire_peer_channel": bounded_label(message.get("channel"))},
+            )
+        except Exception:
+            pass
+
     def _run_turn(self, event: dict[str, Any], token: Any, lease_clock: float) -> None:
         attention_id = event["attention_id"]
         message = event["message"]
@@ -771,6 +796,7 @@ class WireAutonomy:
             from core import dispatch_ledger
 
             with dispatch_ledger.attribution(channel_id=MISSION_CHANNEL):
+                self._record_turn_started(message)
                 result = self._turn_fn(
                     prompt=prompt,
                     channel_id=f"{CHANNEL_ID_PREFIX}{message['channel']}",

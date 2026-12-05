@@ -79,7 +79,7 @@ turn.budget_exhausted turn.budget_warning turn.cancelled turn.commentary
 turn.completed turn.completion_gate_unresolved turn.failed turn.final
 turn.recovery.not_offered turn.recovery.offered turn.recovery.refused
 turn.recovery.started turn.refused turn.started turn.think turn.tool_ceiling_reached turn.vision_route
-turn.vision_tool_capability_notice
+turn.vision_tool_capability_notice wire.autonomy.turn_started
 """.split())
 BACKENDS = frozenset("""lmstudio ollama llamacpp openai anthropic gemini
 openrouter deepseek groq kimi qwen custom omniroute openai_chatgpt_plan vllm""".split())

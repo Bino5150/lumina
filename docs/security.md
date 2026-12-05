@@ -126,6 +126,16 @@ recorder entirely rather than redacted after the fact. Local-only —
 intended for diagnostics and forensic reconstruction, not conversational
 memory.
 
+When an autonomous Wire peer message starts a turn, the recorder also notes
+which Wire channel it came from (`wire.autonomy.turn_started`), so a chatty
+peer can be spotted. Wire channel names are chosen by whichever peer posts
+first, so the recorder stores a short **label**, not the raw name: the name
+itself when it is at most 64 lowercase letters, digits, dots, underscores or
+hyphens, otherwise an opaque `x-` tag derived from it. The label is local evidence
+only: it is never an identity or a permission, it does not change what Lumina
+may spend, it is not added to any prompt, and the support-diagnostics export
+leaves it out.
+
 **Support diagnostics:** Settings → About exports a separate, local ZIP with
 fixed diagnostic categories, numeric measurements and per-export identifier
 references. It excludes Recorder message text, prompts, tool arguments/results,
