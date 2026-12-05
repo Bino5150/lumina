@@ -38,14 +38,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 from comms import wire_autonomy as WA
 from comms.wire_autonomy import (
     PREF_ENABLED,
-    PREF_SPEND,
     PREF_WATERMARK,
-    SpendLedger,
     WireAutonomy,
     build_unread_digest,
     render_prompt,
 )
 from tools.aivengers_wire import AivengersWireClient, WireError
+
+#: PULSE-REFORGE-01 / W-RETIRE: Wire's private token ledger is retired. This legacy pref is
+#: neither read nor written any more, and old rows are left exactly as they are.
+LEGACY_SPEND = "wire_autonomy_spend"
+LEGACY_PER_HOUR = "wire_autonomy_tokens_per_hour"
+LEGACY_PER_DAY = "wire_autonomy_tokens_per_day"
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -280,42 +284,27 @@ def test_busy_gui_queues_with_a_receipt_and_never_begins():
     assert ev["state"] == "completed"
 
 
-def test_an_exhausted_spend_budget_queues_instead_of_calling_the_model():
+def test_legacy_wire_token_caps_are_ignored_and_never_hold_an_event():
+    """W-RETIRE: Wire keeps no token ceiling of its own. Old prefs (a tiny hourly and daily cap,
+    a full legacy spend ledger) neither hold the event nor refuse the turn: Pulse alone admits spend."""
     ev = event("a" * 8, 5)
-    prefs = FakePrefs(**{PREF_ENABLED: True, PREF_WATERMARK: 0,
-                         WA.PREF_TOKENS_PER_DAY: 9_000})
+    prefs = FakePrefs(**{PREF_ENABLED: True, PREF_WATERMARK: 0, LEGACY_PER_DAY: 1, LEGACY_PER_HOUR: 1,
+                         LEGACY_SPEND: [[time.time(), 10**9, False]]})
     auto, wire, turn, _ = make(prefs=prefs, wire=FakeWire([ev]))
-    # headroom 9,000 < the turn's hard allowance (WA.TURN_TOKEN_BUDGET): not enough for one turn
-    assert auto.drain_once() == 0
-    assert ev["state"] == "received" and turn.calls == [] and auto.last_gate == "budget"
+    assert auto.drain_once() == 1
+    assert ev["state"] == "completed" and len(turn.calls) == 1 and auto.last_gate is None
 
 
-def test_actual_usage_is_charged_and_the_cap_stops_the_next_turn():
-    prefs = FakePrefs(**{PREF_ENABLED: True, PREF_WATERMARK: 0,
-                         WA.PREF_TOKENS_PER_HOUR: WA.TURN_TOKEN_BUDGET + 2_000})
+@pytest.mark.parametrize("tokens", [9_000, None, 0])
+def test_a_turn_writes_no_private_spend_ledger_and_leaves_legacy_rows_alone(tokens):
+    legacy = [[1.0, 123, True], "junk"]
+    prefs = FakePrefs(**{PREF_ENABLED: True, PREF_WATERMARK: 0, LEGACY_SPEND: list(legacy)})
     first, second = event("a" * 8, 5), event("b" * 8, 6)
-    auto, wire, turn, prefs = make(prefs=prefs, wire=FakeWire([first, second]),
-                                   turn=Script(tokens=9_000))
-    assert auto.drain_once() == 1
-    assert first["state"] == "completed" and second["state"] == "received"
-    ledger = prefs.data[PREF_SPEND]
-    assert [row[1:] for row in ledger] == [[9_000, False]], "charged the reported total"
-    assert auto.last_gate == "budget" and len(turn.calls) == 1
-
-
-def test_a_backend_that_reports_no_usage_is_charged_a_conservative_estimate():
-    auto, wire, turn, prefs = make(wire=FakeWire([event("a" * 8, 5)]), turn=Script(tokens=None))
-    assert auto.drain_once() == 1
-    tokens, estimated = prefs.data[PREF_SPEND][0][1:]
-    assert estimated is True and tokens == WA.TURN_TOKEN_BUDGET, "the turn's whole allowance"
-
-
-def test_ledger_ignores_malformed_and_expired_rows():
-    now = 1_000_000.0
-    prefs = FakePrefs(**{PREF_SPEND: [[now - 90_000, 10_000, False], "junk", [now, -5, False],
-                                      [now - 10, 2_000, True]]})
-    ledger = SpendLedger(prefs, clock=lambda: now)
-    assert ledger.remaining() == WA.DEFAULT_TOKENS_PER_HOUR - 2_000
+    auto, wire, turn, prefs = make(prefs=prefs, wire=FakeWire([first, second]), turn=Script(tokens=tokens))
+    assert auto.drain_once() == 2
+    assert first["state"] == second["state"] == "completed" and len(turn.calls) == 2
+    assert prefs.data[LEGACY_SPEND] == legacy, "historical evidence is never pruned, relabelled or extended"
+    assert auto.last_gate is None
 
 
 def test_suspension_holds_only_its_own_wire_channel():
@@ -565,7 +554,7 @@ def real_agent_cache():
         store.update(old)
 
 
-def test_default_turn_is_owner_false_no_tools_external_provenance_and_charges_usage(
+def test_default_turn_is_owner_false_no_tools_external_provenance_and_observes_usage(
         real_agent_cache, monkeypatch):
     headless = real_agent_cache
     seen = {}
@@ -599,7 +588,7 @@ def test_default_turn_is_owner_false_no_tools_external_provenance_and_charges_us
     assert seen["kwargs"]["source"] == "EXTERNAL_CHANNEL_INBOUND"
     assert seen["kwargs"]["suspension_token"].scope == "channel:wire:dm.lumina"
     assert auto._client.posts[0]["body"] == "I hear you, tech."
-    assert prefs.data[PREF_SPEND][0][1:] == [412, False]
+    assert LEGACY_SPEND not in prefs.data, "provider usage is observed, never written to a private ledger"
     assert agent.on_token_usage is not None and agent.on_token_usage({"total_tokens": 1}) is None
 
 
@@ -657,7 +646,7 @@ def test_switching_off_between_the_gate_and_the_turn_means_no_model_call():
     assert auto.drain_once() == 1
     assert turn.calls == [], "the model was never called"
     assert wire.finishes[0][1:] == ("declined", None, "disabled before the turn started")
-    assert PREF_SPEND not in prefs.data, "and nothing was charged"
+    assert LEGACY_SPEND not in prefs.data, "and nothing was recorded"
 
 
 def test_a_lost_post_response_is_retried_with_the_same_client_id():
@@ -732,9 +721,12 @@ def test_each_default_turn_starts_from_a_fresh_agent_so_nothing_carries_over(
     assert len(seen) == 2 and seen[0] is not seen[1]
 
 
-def test_default_turn_runs_under_its_own_hard_token_budget_and_clears_it(
+def test_default_turn_attaches_no_private_token_budget_and_no_output_clamp(
         real_agent_cache, monkeypatch):
-    from core.agent import LuminaAgent, TurnTokenBudget
+    """W-RETIRE: the Wire responder no longer hands its agent a TurnTokenBudget (no private allowance,
+    no 1,024-token output clamp); every request is admitted by Pulse and the backend's normal
+    owner-selected output allowance applies."""
+    from core.agent import LuminaAgent
     seen = {}
 
     def chat(self, text, **kw):
@@ -746,22 +738,7 @@ def test_default_turn_runs_under_its_own_hard_token_budget_and_clears_it(
     auto, wire, _, _ = make(wire=FakeWire([event("a" * 8, 5)]), turn=WA._default_turn)
     auto._turn_fn = WA._default_turn
     assert auto.drain_once() == 1
-    budget = seen["budget"]
-    assert isinstance(budget, TurnTokenBudget)
-    assert (budget.total, budget.max_output) == (WA.TURN_TOKEN_BUDGET, WA.WIRE_MAX_OUTPUT_TOKENS)
-    assert budget.followup_tokens == WA.GATE_OVERHEAD_TOKENS, "the first call must leave room for the gate"
-    assert seen["agent"].token_budget is None, "the allowance belongs to that one turn"
-
-
-def test_a_turn_that_sent_nothing_is_charged_nothing(real_agent_cache, monkeypatch):
-    """No provider call authorized (refused, suspended, failed before dispatch): the ledger
-    records 0, not the whole allowance."""
-    from core.agent import LuminaAgent
-    monkeypatch.setattr(LuminaAgent, "chat", lambda self, text, **kw: "ok")
-    auto, wire, _, prefs = make(wire=FakeWire([event("a" * 8, 5)]), turn=WA._default_turn)
-    auto._turn_fn = WA._default_turn
-    assert auto.drain_once() == 1
-    assert prefs.data[PREF_SPEND][0][1:] == [0, False]
+    assert seen["budget"] is None and seen["agent"].token_budget is None
 
 
 def test_run_headless_turn_attaches_the_budget_to_the_agent_that_runs_the_turn_and_clears_it(
@@ -785,31 +762,10 @@ def test_run_headless_turn_attaches_the_budget_to_the_agent_that_runs_the_turn_a
     assert out["success"] and seen[1][1] is None, "every caller that passes no budget is untouched"
 
 
-def test_the_ledger_is_charged_the_larger_of_reported_usage_and_the_budgets_accounting(
-        real_agent_cache, monkeypatch):
-    """A call whose usage never arrived counts at its worst case, so a backend that
-    under-reports cannot hide spend from the hourly/daily cap."""
-    from core.agent import LuminaAgent, TurnTokenBudget
-    messages = [{"role": "user", "content": "x" * 300}]
-
-    def chat(self, text, **kw):
-        self.token_budget.authorize(messages, None, 25_000)  # sent; its usage never comes back
-        self.on_token_usage({"total_tokens": 10})
-        return "ok"
-
-    monkeypatch.setattr(LuminaAgent, "chat", chat)
-    auto, wire, _, prefs = make(wire=FakeWire([event("a" * 8, 5)]), turn=WA._default_turn)
-    auto._turn_fn = WA._default_turn
-    assert auto.drain_once() == 1
-    worst_case = TurnTokenBudget(1, 1)._estimate_input(messages, None) + WA.WIRE_MAX_OUTPUT_TOKENS
-    assert prefs.data[PREF_SPEND][0][1:] == [worst_case, False]
-    assert worst_case > 10
-
-
-def test_only_the_wire_responder_ever_hands_an_agent_a_turn_token_budget():
-    """Ordinary owner, Telegram and Discord turns must be untouched: the only caller that
-    passes a TurnTokenBudget is the Wire responder's own turn, and the only non-None
-    assignment of ``token_budget`` is the lock-protected one in run_headless_turn."""
+def test_no_production_caller_hands_an_agent_a_turn_token_budget():
+    """W-RETIRE: the Wire responder was the only caller that ever passed a TurnTokenBudget, and it no
+    longer does. The generic seam stays in core (run_headless_turn's lock-protected assignment) with no
+    caller, so no owner, Telegram, Discord or Wire turn runs under a private allowance."""
     assigned, passed = set(), set()
     roots = [REPO_ROOT / name for name in ("core", "comms", "ui", "tools")]
     paths = [path for root in roots for path in root.rglob("*.py")] + list(REPO_ROOT.glob("*.py"))
@@ -833,7 +789,7 @@ def test_only_the_wire_responder_ever_hands_an_agent_a_turn_token_budget():
                 if any(kw.arg == "token_budget" for kw in node.keywords):
                     passed.add(rel)
     assert assigned == {"core/headless.py"}, assigned
-    assert passed == {"comms/wire_autonomy.py"}, passed
+    assert passed == set(), passed
 
 
 def test_the_wire_peer_profile_really_resolves_to_an_empty_set():
@@ -1213,15 +1169,14 @@ def test_pings_queued_while_lumina_was_offline_are_answered_after_activation_onl
 
 
 @needs_relay
-def test_spend_cap_holds_the_second_ping_queued_not_dropped(relay):
-    prefs = FakePrefs(**{PREF_ENABLED: True, WA.PREF_TOKENS_PER_HOUR: WA.TURN_TOKEN_BUDGET + 2_000})
+def test_a_tiny_legacy_cap_no_longer_holds_the_second_ping(relay):
+    prefs = FakePrefs(**{PREF_ENABLED: True, LEGACY_PER_HOUR: 1})
     with Live(relay, turn=Script("ok", tokens=9_000), prefs=prefs) as live:
         a = relay.tech_post("@lumina one")
         wait_for(lambda: relay.lumina_reply_to(a["id"]))
         b = relay.tech_post("@lumina two")
-        wait_for(lambda: any(e["message_id"] == b["id"] and e["state"] == "received" for e in relay.sent()))
-        time.sleep(0.9)
-        assert relay.lumina_reply_to(b["id"]) is None and len(live.turn.calls) == 1
+        assert wait_for(lambda: relay.lumina_reply_to(b["id"]))
+        assert len(live.turn.calls) == 2
 
 
 @needs_relay
@@ -1449,9 +1404,8 @@ def test_window_end_to_end_toggle_ping_reply_digest_busy_and_off(staging_window)
     # history was never answered
     assert relay.lumina_reply_to(old["id"]) is None
 
-    # spend was charged from the reported usage
-    spend = persistence.load()["wire_autonomy_spend"]
-    assert [row[1:] for row in spend] == [[250, False], [250, False]]
+    # Wire keeps no private spend ledger (Pulse settles the spend)
+    assert LEGACY_SPEND not in persistence.load()
 
     # a busy GUI queues with a receipt only; idle runs it
     win.worker = _StubWorker(None, "x", None)
@@ -1650,17 +1604,15 @@ def test_a_non_wire_error_from_finish_is_logged_not_raised():
     assert auto.drain_once() == 1  # the drain survives; the lease lapse settles the event
 
 
-def test_a_closed_gate_is_logged_once_per_change_with_the_numbers():
+def test_a_closed_gate_is_logged_once_per_change():
     lines = []
-    prefs = FakePrefs(**{PREF_ENABLED: True, PREF_WATERMARK: 0, WA.PREF_TOKENS_PER_HOUR: 9_000})
-    auto = WireAutonomy(client=FakeWire([event("a" * 8, 5)]), turn_fn=Script(), prefs=prefs,
-                        is_busy=lambda: False, log=lines.append)
+    auto = WireAutonomy(client=FakeWire([event("a" * 8, 5)]), turn_fn=Script(),
+                        prefs=FakePrefs(**{PREF_ENABLED: True, PREF_WATERMARK: 0}),
+                        is_busy=lambda: True, log=lines.append)
     assert auto.drain_once() == 0 and auto.drain_once() == 0
-    held = [line for line in lines if line.startswith("holding events: budget")]
-    assert len(held) == 1, lines
-    assert f"needs {WA.TURN_TOKEN_BUDGET} tokens of headroom and 9000 are left" in held[0]
-    assert "reserve" not in held[0], "the general response reserve plays no part in admission"
-    assert auto.last_gate == "budget"
+    held = [line for line in lines if line.startswith("holding events: busy")]
+    assert held == ["holding events: busy"], lines
+    assert auto.last_gate == "busy"
 
 
 def test_the_owners_general_response_reserve_no_longer_closes_the_gate(monkeypatch):
@@ -1669,14 +1621,9 @@ def test_the_owners_general_response_reserve_no_longer_closes_the_gate(monkeypat
     30,000/hour cap, so no turn could ever start."""
     import config
     monkeypatch.setattr(config, "RESPONSE_RESERVE_TOKENS", 25_000)
-    auto, wire, turn, _ = make(wire=FakeWire([event("a" * 8, 5)]))  # default 30k/h, 120k/day caps
-    assert WA.DEFAULT_TOKENS_PER_HOUR == 30_000 and WA.DEFAULT_TOKENS_PER_DAY == 120_000
+    auto, wire, turn, _ = make(wire=FakeWire([event("a" * 8, 5)]))
     assert auto.drain_once() == 1 and len(turn.calls) == 1
     assert auto.last_gate is None
-
-
-def test_the_turn_allowance_is_inside_the_default_hourly_and_daily_caps():
-    assert WA.TURN_TOKEN_BUDGET < WA.DEFAULT_TOKENS_PER_HOUR < WA.DEFAULT_TOKENS_PER_DAY
 
 
 def test_the_notice_tells_the_owner_turn_not_to_fetch_the_messages():

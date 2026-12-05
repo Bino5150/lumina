@@ -1,4 +1,11 @@
-"""WIRE-AUTONOMY-01 -- the Wire responder's own hard token allowance.
+"""WIRE-AUTONOMY-01 -- the generic per-turn token allowance (``core.agent.TurnTokenBudget``).
+
+PULSE-REFORGE-01 / W-RETIRE: the Wire responder NO LONGER attaches one (Wire is a local
+collaboration transport, not a spending authority; Pulse admits every request). The
+mechanism stays in core as a dormant seam with no production caller, and these tests pin
+that seam, using the historical Wire figures below as plain fixtures.
+
+The original description follows.
 
 An autonomous Wire turn must not inherit the owner's general response reserve
 (``response_reserve_tokens``, 25,000 on Lumina Prime) as its output limit, and a
@@ -37,6 +44,15 @@ from core.agent import (
     is_error_response,
 )
 from core.backends.base import TerminationStatus
+
+
+# Historical Wire figures, now fixtures for the generic seam (the Wire module no longer defines them).
+WIRE_MAX_OUTPUT_TOKENS = 1_024
+GATE_OVERHEAD_TOKENS = 1_000
+SYSTEM_ALLOWANCE_TOKENS = 4_000
+CHARS_PER_TOKEN = 3
+TURN_TOKEN_BUDGET = (2 * (SYSTEM_ALLOWANCE_TOKENS + WA.DEFAULT_CONTEXT_CHARS // CHARS_PER_TOKEN
+                          + WIRE_MAX_OUTPUT_TOKENS) + WIRE_MAX_OUTPUT_TOKENS + GATE_OVERHEAD_TOKENS)
 
 
 @pytest.fixture(autouse=True)
@@ -158,16 +174,16 @@ def _answer_then_finish(first_usage=None, gate_usage=None):
 
 def test_the_work_call_and_the_completion_gate_are_both_capped_at_the_provider_call():
     llm = _RecordingLLM(_answer_then_finish(_usage(900), _usage(950)))
-    budget = TurnTokenBudget(total=WA.TURN_TOKEN_BUDGET, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=TURN_TOKEN_BUDGET, max_output=WIRE_MAX_OUTPUT_TOKENS)
     reply = LuminaAgent.chat(_zero_tool_agent(llm, budget=budget), "hi @lumina")
     assert reply == "I hear you, tech."
-    assert llm.max_tokens_seen == [WA.WIRE_MAX_OUTPUT_TOKENS, WA.WIRE_MAX_OUTPUT_TOKENS]
+    assert llm.max_tokens_seen == [WIRE_MAX_OUTPUT_TOKENS, WIRE_MAX_OUTPUT_TOKENS]
     assert max(llm.max_tokens_seen) < config.RESPONSE_RESERVE_TOKENS, "not the owner's 25,000 reserve"
 
 
 def test_each_call_settles_at_the_provider_reported_usage():
     llm = _RecordingLLM(_answer_then_finish(_usage(900), _usage(950)))
-    budget = TurnTokenBudget(total=WA.TURN_TOKEN_BUDGET, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=TURN_TOKEN_BUDGET, max_output=WIRE_MAX_OUTPUT_TOKENS)
     LuminaAgent.chat(_zero_tool_agent(llm, budget=budget), "hi @lumina")
     assert budget.spent == 900 + 950 and budget.charged() == 1_850
 
@@ -182,7 +198,7 @@ def test_an_agent_without_a_budget_keeps_the_general_reserve_on_every_call():
 def test_a_budget_only_ever_lowers_a_smaller_general_reserve_never_widens_it(monkeypatch):
     monkeypatch.setattr(config, "RESPONSE_RESERVE_TOKENS", 500)
     llm = _RecordingLLM(_answer_then_finish(_usage(400), _usage(400)))
-    budget = TurnTokenBudget(total=WA.TURN_TOKEN_BUDGET, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=TURN_TOKEN_BUDGET, max_output=WIRE_MAX_OUTPUT_TOKENS)
     LuminaAgent.chat(_zero_tool_agent(llm, budget=budget), "hi")
     assert llm.max_tokens_seen == [500, 500]
 
@@ -192,7 +208,7 @@ def test_a_budget_only_ever_lowers_a_smaller_general_reserve_never_widens_it(mon
 
 def test_a_first_call_the_allowance_cannot_support_is_refused_before_anything_is_sent():
     llm = _RecordingLLM(_answer_then_finish())
-    budget = TurnTokenBudget(total=1_500, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=1_500, max_output=WIRE_MAX_OUTPUT_TOKENS)
     agent = _zero_tool_agent(llm, budget=budget, system_chars=3_000)  # ~1,000 input + 1,024 output
     reply = LuminaAgent.chat(agent, "hi @lumina")
     assert is_error_response(reply) and "token allowance" in reply
@@ -202,7 +218,7 @@ def test_a_first_call_the_allowance_cannot_support_is_refused_before_anything_is
 
 def test_the_gate_is_refused_once_the_work_call_has_used_the_allowance():
     llm = _RecordingLLM(_answer_then_finish(_usage(1_400), _usage(1_000)))
-    budget = TurnTokenBudget(total=1_500, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=1_500, max_output=WIRE_MAX_OUTPUT_TOKENS)
     reply = LuminaAgent.chat(_zero_tool_agent(llm, budget=budget), "hi @lumina")
     assert is_error_response(reply) and "token allowance" in reply
     assert llm.call_count == 1, "the gate was never sent"
@@ -212,10 +228,10 @@ def test_the_gate_is_refused_once_the_work_call_has_used_the_allowance():
 
 def test_a_call_whose_usage_was_never_reported_counts_at_its_worst_case_for_the_next_one():
     llm = _RecordingLLM(_answer_then_finish(first_usage=None))  # the provider reported nothing
-    budget = TurnTokenBudget(total=2_000, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=2_000, max_output=WIRE_MAX_OUTPUT_TOKENS)
     reply = LuminaAgent.chat(_zero_tool_agent(llm, budget=budget), "hi @lumina")
     assert is_error_response(reply) and llm.call_count == 1, "no usage -> worst case -> gate refused"
-    assert budget.charged() >= WA.WIRE_MAX_OUTPUT_TOKENS
+    assert budget.charged() >= WIRE_MAX_OUTPUT_TOKENS
 
 
 # ── the streamed final goes through the same boundary ──────────────────────────
@@ -231,10 +247,10 @@ def _empty_answer_then_finish(first_usage, gate_usage):
 
 def test_a_streamed_final_is_capped_at_the_turns_output_limit():
     llm = _RecordingLLM(_empty_answer_then_finish(_usage(900), _usage(950)))
-    budget = TurnTokenBudget(total=WA.TURN_TOKEN_BUDGET, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=TURN_TOKEN_BUDGET, max_output=WIRE_MAX_OUTPUT_TOKENS)
     reply = LuminaAgent.chat(_zero_tool_agent(llm, budget=budget), "hi @lumina")
     assert reply == "final streamed response"
-    assert llm.stream_max_tokens_seen == [WA.WIRE_MAX_OUTPUT_TOKENS]
+    assert llm.stream_max_tokens_seen == [WIRE_MAX_OUTPUT_TOKENS]
 
 
 def test_an_agent_without_a_budget_streams_with_the_general_reserve():
@@ -245,7 +261,7 @@ def test_an_agent_without_a_budget_streams_with_the_general_reserve():
 
 def test_a_streamed_final_the_allowance_cannot_support_is_refused_and_not_sent():
     llm = _RecordingLLM(_empty_answer_then_finish(_usage(1_000), _usage(1_100)))
-    budget = TurnTokenBudget(total=2_400, max_output=WA.WIRE_MAX_OUTPUT_TOKENS)
+    budget = TurnTokenBudget(total=2_400, max_output=WIRE_MAX_OUTPUT_TOKENS)
     reply = LuminaAgent.chat(_zero_tool_agent(llm, budget=budget), "hi @lumina")
     assert is_error_response(reply) and reply.startswith("[Stream error:") and "token allowance" in reply
     assert llm.call_count == 2 and llm.stream_calls == 0
@@ -297,8 +313,8 @@ def _msg(role, chars):
 
 
 def _wire_budget(total=None):
-    return TurnTokenBudget(total=total or WA.TURN_TOKEN_BUDGET, max_output=WA.WIRE_MAX_OUTPUT_TOKENS,
-                           followup_tokens=WA.GATE_OVERHEAD_TOKENS)
+    return TurnTokenBudget(total=total or TURN_TOKEN_BUDGET, max_output=WIRE_MAX_OUTPUT_TOKENS,
+                           followup_tokens=GATE_OVERHEAD_TOKENS)
 
 
 def test_a_maximum_size_prompt_on_the_shipped_system_prompt_fits_both_calls_and_no_third():
@@ -307,11 +323,11 @@ def test_a_maximum_size_prompt_on_the_shipped_system_prompt_fits_both_calls_and_
     carried to the gate, the gate's real instruction, cue and control schemas, and
     each call billed at its worst case: both calls fit TURN_TOKEN_BUDGET, a third
     (a corrective retry) does not."""
-    cap = WA.WIRE_MAX_OUTPUT_TOKENS
+    cap = WIRE_MAX_OUTPUT_TOKENS
     system = _msg("system", 7_000)
     prompt = _msg("user", WA.DEFAULT_CONTEXT_CHARS)
     gate = [system, prompt, _msg("system", len(_GATE_CANDIDATE_REVIEW_INSTRUCTION)),
-            _msg("assistant", cap * WA.CHARS_PER_TOKEN),
+            _msg("assistant", cap * CHARS_PER_TOKEN),
             {"role": "user", "content": GATE_DECISION_CUE}]
     budget = _wire_budget()
     assert budget.authorize([system, prompt], None, 25_000) == cap

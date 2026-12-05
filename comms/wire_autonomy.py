@@ -33,8 +33,12 @@ What a turn is allowed to be
 Gates (all must be open, otherwise the event stays queued, durably)
 -------------------------------------------------------------------
 setting on, activation watermark present, emergency stop not latched, the GUI
-agent idle, suspension admits the channel scope, and the actual-token spend
-ledger has headroom. The relay separately enforces 12 turns/hour, 60/day and 8
+agent idle, and suspension admits the channel scope. Wire is a local
+collaboration transport, not a spending authority: this module keeps no token
+ceiling of its own. Every billable request a turn makes is admitted, reserved
+and settled by Pulse (``core.dispatch_ledger``) under the one fixed mission
+``MISSION_CHANNEL`` and the owner-selected limits, exactly like any other
+inference. The relay separately enforces 12 turns/hour, 60/day and 8
 autonomous replies per reply chain.
 
 Activation watermark
@@ -71,10 +75,7 @@ from tools.aivengers_wire import (
 
 __all__ = [
     "PREF_ENABLED",
-    "TURN_TOKEN_BUDGET",
-    "WIRE_MAX_OUTPUT_TOKENS",
     "WIRE_PEER_PROFILE",
-    "SpendLedger",
     "UnreadDigest",
     "WireAutonomy",
     "ConnectionStatus",
@@ -85,9 +86,12 @@ __all__ = [
 #: The one owner-controlled setting. Absent == OFF.
 PREF_ENABLED = "wire_autonomy"
 PREF_WATERMARK = "wire_autonomy_watermark"
-PREF_SPEND = "wire_autonomy_spend"
-PREF_TOKENS_PER_HOUR = "wire_autonomy_tokens_per_hour"
-PREF_TOKENS_PER_DAY = "wire_autonomy_tokens_per_day"
+# PULSE-REFORGE-01 / W-RETIRE: Wire's private token ledger and its hourly/daily
+# caps are retired (Pulse is the one expenditure authority). The prefs
+# ``wire_autonomy_spend``, ``wire_autonomy_tokens_per_hour`` and
+# ``wire_autonomy_tokens_per_day`` are therefore neither read nor written any
+# more. They are left exactly as they are on disk: historical evidence is never
+# pruned, relabelled, imported into Pulse as new spend or charged twice.
 
 #: Constant, never read from a persona, a message or a pref.
 WIRE_PEER_PROFILE = "Wire-Peer"
@@ -101,37 +105,12 @@ CHANNEL_ID_PREFIX = "wire-"
 # separate surface, deliberately untouched here); only the mission is fixed.
 MISSION_CHANNEL = "wire-autonomy"
 
-#: Actual model-spend caps (provider-reported total tokens), owner-adjustable.
-DEFAULT_TOKENS_PER_HOUR = 30_000
-DEFAULT_TOKENS_PER_DAY = 120_000
-MAX_LEDGER_ENTRIES = 500
 #: The relay's largest read page (protocol.MAX_READ_LIMIT).
 MAX_READ_WINDOW = 200
-#: The system prompt and context the agent adds around the fenced prompt.
-SYSTEM_ALLOWANCE_TOKENS = 4_000
-CHARS_PER_TOKEN = 3
 
+#: How much of the reply chain and message text is rendered into the prompt. A
+#: representation limit on what peer text is read, not an expenditure admission.
 DEFAULT_CONTEXT_CHARS = 12_000
-#: Each provider call of a Wire turn is sent with at most this many completion
-#: tokens (the provider enforces it). This is the Wire responder's own allowance:
-#: the owner's general response reserve (``response_reserve_tokens``) is never
-#: used for it, and the turn can only ever lower it, never widen it.
-WIRE_MAX_OUTPUT_TOKENS = 1_024
-#: The completion gate's own instruction, its two control-tool schemas and the
-#: message framing around them.
-GATE_OVERHEAD_TOKENS = 1_000
-#: The hard token allowance of one Wire turn, and what the budget must have free
-#: before a turn starts: two calls (the work call and the completion gate), each
-#: with a full-size prompt, the system allowance and the output cap, plus the
-#: first call's output carried into the second call's input and the gate's
-#: overhead. A call the remaining allowance cannot support is refused at the
-#: provider-call boundary (core.agent.TurnTokenBudget), so this is a cap on the
-#: turn, not a reserve.
-TURN_TOKEN_BUDGET = (
-    2 * (SYSTEM_ALLOWANCE_TOKENS + DEFAULT_CONTEXT_CHARS // CHARS_PER_TOKEN + WIRE_MAX_OUTPUT_TOKENS)
-    + WIRE_MAX_OUTPUT_TOKENS
-    + GATE_OVERHEAD_TOKENS
-)
 DEFAULT_THREAD_DEPTH = 6
 DEFAULT_MAX_REPLY_CHARS = 4_000
 #: A turn must finish inside its lease; a reply that would land after the relay
@@ -239,62 +218,6 @@ class _PrefsStore:
         from core import persistence
 
         return persistence.update(mapping)
-
-
-class SpendLedger:
-    """Rolling hour/day total-token spend of autonomous turns, kept in prefs.
-
-    Charged with the provider-reported usage of each turn. If a backend reports
-    none, the turn is charged a conservative estimate and recorded as such, so a
-    backend that hides usage cannot make the cap meaningless.
-    """
-
-    def __init__(self, prefs: _PrefsStore, clock: Callable[[], float] = time.time) -> None:
-        self._prefs = prefs
-        self._clock = clock
-
-    def _limits(self, prefs: dict) -> tuple[int, int]:
-        def positive(key: str, default: int) -> int:
-            value = prefs.get(key)
-            return value if type(value) is int and value > 0 else default
-
-        return (
-            positive(PREF_TOKENS_PER_HOUR, DEFAULT_TOKENS_PER_HOUR),
-            positive(PREF_TOKENS_PER_DAY, DEFAULT_TOKENS_PER_DAY),
-        )
-
-    def _entries(self, prefs: dict) -> list[list[Any]]:
-        now = self._clock()
-        raw = prefs.get(PREF_SPEND)
-        rows: list[list[Any]] = []
-        if isinstance(raw, list):
-            for row in raw:
-                if (
-                    isinstance(row, list)
-                    and len(row) == 3
-                    and type(row[0]) in (int, float)
-                    and type(row[1]) is int
-                    and row[1] >= 0
-                    and now - row[0] < 86_400
-                ):
-                    rows.append(row)
-        return rows
-
-    def remaining(self) -> int:
-        """Tokens left under the tighter of the hour and day caps."""
-        prefs = self._prefs.load()
-        hour_cap, day_cap = self._limits(prefs)
-        now = self._clock()
-        rows = self._entries(prefs)
-        hour = sum(r[1] for r in rows if now - r[0] < 3_600)
-        day = sum(r[1] for r in rows)
-        return max(0, min(hour_cap - hour, day_cap - day))
-
-    def record(self, tokens: int, *, estimated: bool) -> None:
-        prefs = self._prefs.load()
-        rows = self._entries(prefs)
-        rows.append([self._clock(), max(0, int(tokens)), bool(estimated)])
-        self._prefs.update({PREF_SPEND: rows[-MAX_LEDGER_ENTRIES:]})
 
 
 # ── ordinary unread messages -> the next normal turn ─────────────────────────
@@ -426,21 +349,13 @@ def _default_turn(*, prompt: str, channel_id: str, suspension_token: Any, on_usa
     agent = headless.get_headless_agent(
         channel_id, False, force_tools_profile=WIRE_PEER_PROFILE
     )
-    from core.agent import TurnTokenBudget
-
     previous = getattr(agent, "on_token_usage", None)
-    budget = TurnTokenBudget(
-        total=TURN_TOKEN_BUDGET, max_output=WIRE_MAX_OUTPUT_TOKENS, followup_tokens=GATE_OVERHEAD_TOKENS
-    )
-    reported: dict[str, Any] = {}
-
-    def relay(usage: Any) -> None:
-        if isinstance(usage, dict):
-            reported.update(usage)
-        on_usage(usage)
-
-    agent.on_token_usage = relay
+    agent.on_token_usage = on_usage
     try:
+        # No private token allowance and no Wire-only output cap: every request the
+        # turn makes is admitted, reserved and settled by Pulse (the dispatch
+        # ledger) under the fixed MISSION_CHANNEL mission, with the backend's
+        # normal owner-selected output allowance. Provider usage is only observed.
         return headless.run_headless_turn(
             task=prompt,
             channel_id=channel_id,
@@ -449,19 +364,9 @@ def _default_turn(*, prompt: str, channel_id: str, suspension_token: Any, on_usa
             suspension_token=suspension_token,
             # The profile is an owner-editable file; zero tools is enforced in code.
             require_zero_tools=True,
-            # Hard allowance for this turn only, attached to the agent that runs it:
-            # every provider call is capped at WIRE_MAX_OUTPUT_TOKENS and refused
-            # once the allowance cannot support it.
-            token_budget=budget,
         )
     finally:
         agent.on_token_usage = previous
-        # The ledger is charged the larger of the provider's report and the
-        # budget's own accounting (a call whose usage never arrived counts at
-        # its worst case; a turn that sent nothing counts zero), so neither a
-        # backend that under-reports nor an unsent call distorts the spend.
-        seen = reported.get("total_tokens")
-        on_usage({"total_tokens": max(seen if type(seen) is int else 0, budget.charged())})
 
 
 @dataclass(frozen=True)
@@ -514,7 +419,6 @@ class WireAutonomy:
         self._is_busy = is_busy or (lambda: False)
         self._prefs = prefs if prefs is not None else _PrefsStore()
         self._clock = clock
-        self._ledger = SpendLedger(self._prefs, clock)
         self._consumer = consumer
         self._lease_seconds = lease_seconds
         self._thread_depth = thread_depth
@@ -535,7 +439,6 @@ class WireAutonomy:
         self._attention_check_gate: str | None = None
         #: Why the last drain declined to run a turn (for tests and the log).
         self.last_gate: str | None = None
-        self._gate_detail = ""
 
     # ── owner switch ─────────────────────────────────────────────────────
 
@@ -600,26 +503,16 @@ class WireAutonomy:
                 return "busy"
         except Exception:
             return "busy"
-        # A turn runs under a hard allowance (TURN_TOKEN_BUDGET, enforced on every
-        # provider call), so it is started only with that much headroom: the caps
-        # can then be exceeded by at most an under-estimated prompt, never by a
-        # second turn. The owner's general response reserve plays no part in it.
-        needed = TURN_TOKEN_BUDGET
-        remaining = self._ledger.remaining()
-        if remaining < needed:
-            self._gate_detail = (
-                f" - a turn needs {needed} tokens of headroom and {remaining} are left "
-                "under the cap"
-            )
-            return "budget"
+        # No expenditure gate lives here. Whether a turn's requests may be paid for is
+        # decided only by Pulse, per request, at the provider-call boundary.
         return None
 
     def _set_gate(self, gate: str | None) -> None:
         """Record why a drain held its events, logging each CHANGE once so a
-        silently closed gate (e.g. a response reserve larger than the token cap
-        allows) is visible to the owner instead of looking like a dead feature."""
+        silently closed gate is visible to the owner instead of looking like a
+        dead feature."""
         if gate is not None and gate != self.last_gate:
-            self._log(f"holding events: {gate}{self._gate_detail if gate == 'budget' else ''}")
+            self._log(f"holding events: {gate}")
         self.last_gate = gate
 
     # ── one drain: list -> ack -> gates -> begin -> turn ─────────────────
@@ -783,8 +676,8 @@ class WireAutonomy:
             thread = self._reply_chain(message)
             prompt = render_prompt(event, thread, max_chars=self._context_chars)
             # The begin call and the chain reads above take time; the owner's
-            # stop must beat them. (Busy and budget are admission gates for
-            # STARTING work and were checked before begin.)
+            # stop must beat them. (Busy is an admission gate for STARTING work
+            # and was checked before begin.)
             early = "shutdown" if self._stop.is_set() else self._global_gate()
             if early:
                 self._finish(attention_id, "declined", note=f"{early} before the turn started")
@@ -804,13 +697,11 @@ class WireAutonomy:
                     on_usage=lambda u: usage.update(u) if isinstance(u, dict) else None,
                 )
         except Exception as exc:  # the turn itself blew up
-            self._charge(usage, prompt_chars=len(prompt), ran=bool(usage))
             self._log(f"turn raised {type(exc).__name__} id={attention_id[:12]}")
             self._finish(attention_id, "failed", note=f"turn raised {type(exc).__name__}")
             return
         result = result if isinstance(result, dict) else {}
         text = self._accept_reply(result)
-        self._charge(usage, prompt_chars=len(prompt), ran=True)
         if text is None:
             outcome = result.get("outcome")
             if outcome in ("suspended", "breaker_tripped", "batch_refused"):
@@ -822,7 +713,7 @@ class WireAutonomy:
             return
         # The owner's stop beats a turn already in flight: switched off, shut
         # down or emergency-stopped while the model was thinking means the
-        # answer is NOT posted (the spend above is still charged).
+        # answer is NOT posted (whatever it spent is already settled by Pulse).
         late = "shutdown" if self._stop.is_set() else self._global_gate()
         if not late:
             late = self._suspension_hold(token)
@@ -883,19 +774,6 @@ class WireAutonomy:
         except Exception:
             pass
         return text.strip()
-
-    def _charge(self, usage: dict[str, Any], *, prompt_chars: int, ran: bool) -> None:
-        if not ran:
-            return
-        total = usage.get("total_tokens")
-        try:
-            if type(total) is int and total >= 0:
-                self._ledger.record(total, estimated=False)
-            elif prompt_chars:
-                # No usage reported at all: charge the turn's whole allowance.
-                self._ledger.record(TURN_TOKEN_BUDGET, estimated=True)
-        except Exception as exc:
-            self._log(f"spend ledger not updated: {type(exc).__name__}")
 
     def _finish(self, attention_id: str, outcome: str, **fields: Any) -> None:
         try:

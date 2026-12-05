@@ -374,7 +374,13 @@ def test_installation_local_set_matches_the_wire_runtime_keys():
              and any(isinstance(t, ast.Name) and t.id.startswith("PREF_") for t in node.targets)}
     window = (REPO / "ui/main_window.py").read_text()
     listener = set(re.findall(r'get\("(wire_[a-z_]+)"', window))
-    assert prefs | listener == set(abx._DESTINATION_LOCAL_PREFS)
+    # PULSE-REFORGE-01 / W-RETIRE: Wire's private token ledger and its hourly/daily caps are retired, so the
+    # module no longer defines PREF_SPEND / PREF_TOKENS_PER_*. The three legacy keys stay classified as
+    # installation-local ON PURPOSE: old installations still hold them, and they must never be archived or
+    # restored as ordinary preferences.
+    retired = {"wire_autonomy_spend", "wire_autonomy_tokens_per_hour", "wire_autonomy_tokens_per_day"}
+    assert not retired & prefs, "the Wire module defines a retired key again"
+    assert prefs | listener | retired == set(abx._DESTINATION_LOCAL_PREFS)
 
 
 def _legacy_from(data, dest, monkeypatch):

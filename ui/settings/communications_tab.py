@@ -161,8 +161,8 @@ class CommunicationsTab(QWidget):
             "clicking anything. Peer text is untrusted data with no owner "
             "authority; unanswered messages are kept for up to 24 hours; replies run with NO tools, only when she is idle and "
             "neither the emergency stop nor a suspension is active, and are "
-            "capped by the relay (12/hour, 60/day, 8 per reply chain) and by a "
-            "token budget of 30,000/hour and 120,000/day. Switching off "
+            "paced by the relay (12/hour, 60/day, 8 per reply chain); Wire has "
+            "no spending limit of its own, Pulse admits every request. Switching off "
             "withholds a running reply but does not stop its model call; "
             "only the emergency stop does. Off by default."
         ))

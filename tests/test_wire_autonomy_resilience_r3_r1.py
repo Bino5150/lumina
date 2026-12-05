@@ -112,12 +112,10 @@ def test_a_previous_success_is_not_evidence_for_a_later_gated_drain(monkeypatch)
     assert not any("recovered after" in line for line in logs)
 
 
-@pytest.mark.parametrize("gate", ["busy", "budget", "suspended"])
+@pytest.mark.parametrize("gate", ["busy", "suspended"])
 def test_verified_compatibility_recovers_without_admitting_a_turn(monkeypatch, gate):
     wire = ListWire(events=[event("fresh000", 51)])
     auto, stop, logs, prefs, turn = consumer(wire, rounds=2, is_busy=lambda: gate == "busy")
-    if gate == "budget":
-        prefs.data[WA.PREF_SPEND] = [[1000, 120000, False]]
     if gate == "suspended":
         def refuse(channel):
             raise RuntimeError("isolated suspension")
@@ -183,15 +181,15 @@ def test_unexpected_drain_failure_is_visible_and_logged_once_until_restored():
     wire = ListWire()
     wire.failure = None
     auto, stop, logs, prefs, turn = consumer(wire, rounds=6)
-    remaining = auto._ledger.remaining
+    turn_gate = auto._turn_gate
     def unreadable():
-        raise OSError("spend ledger unreadable")
-    auto._ledger.remaining = unreadable
+        raise OSError("admission state unreadable")
+    auto._turn_gate = unreadable
     def change(index):
         if index == 1:
             wire.events["fresh000"] = event("fresh000", 51)
         if index == 4:
-            auto._ledger.remaining = remaining
+            auto._turn_gate = turn_gate
     between_waits(stop, change)
     auto._run()
     assert [s.state for s in stop.snapshots] == ["ready"] + ["reconnecting"] * 3 + ["ready"] * 2

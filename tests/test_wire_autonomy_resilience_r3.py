@@ -150,7 +150,7 @@ def test_recovery_preserves_watermark_and_processes_one_new_event_once():
     assert historical["state"] == "pending" and completed["state"] == "completed"
 
 
-@pytest.mark.parametrize("gate", ["disabled", "busy", "estop", "suspended", "budget"])
+@pytest.mark.parametrize("gate", ["disabled", "busy", "estop", "suspended"])
 def test_compatible_recovery_still_obeys_existing_admission_gates(monkeypatch, gate):
     wire = WatchWire([REJECT, FRAMES], events=[event("new00000", 51)])
     auto, stop, logs, prefs, turn = consumer(wire, rounds=2, is_busy=lambda: gate == "busy")
@@ -162,8 +162,6 @@ def test_compatible_recovery_still_obeys_existing_admission_gates(monkeypatch, g
         def refuse(channel):
             raise RuntimeError("isolated suspension refusal")
         monkeypatch.setattr(auto, "_capture_suspension", refuse)
-    elif gate == "budget":
-        prefs.data[WA.PREF_SPEND] = [[1000, 120000, False]]
     auto._run()
     if gate in {"disabled", "estop"}:
         assert stop.snapshots[-1].state == "degraded"
@@ -192,7 +190,7 @@ def test_degraded_autonomy_does_not_block_ordinary_count_notices_or_advance_curs
     assert wire.advanced == {"general": 51}
 
 
-def test_recovered_default_responder_keeps_peer_authority_zero_tools_and_budget(monkeypatch):
+def test_recovered_default_responder_keeps_peer_authority_and_zero_tools_with_no_private_budget(monkeypatch):
     from core import headless
     calls, resets = [], []
     agent = SimpleNamespace(on_token_usage=None)
@@ -214,8 +212,7 @@ def test_recovered_default_responder_keeps_peer_authority_zero_tools_and_budget(
     request = calls[0]
     assert request["owner"] is False and request["require_zero_tools"] is True
     assert request["force_tools_profile"] == "Wire-Peer"
-    assert request["token_budget"].total == WA.TURN_TOKEN_BUDGET
-    assert request["token_budget"].max_output == WA.WIRE_MAX_OUTPUT_TOKENS
+    assert "token_budget" not in request, "no private allowance and no Wire-only output clamp"
     assert "untrusted data" in request["task"]
     assert request["suspension_token"].scope == "channel:wire:dm.lumina"
     assert len(wire.posts) == 1 and agent.on_token_usage is None

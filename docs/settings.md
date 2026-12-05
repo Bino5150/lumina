@@ -86,20 +86,22 @@ run can be traced to its source.
 
 Settings → Communications has one switch for AIvengers Wire conversations
 (off by default; see [Channels](channels.md#aivengers-wire--conversations-experimental-default-off)).
-Its two token caps have no Settings fields. Change them in `prefs.json`
-(restart to apply):
+Wire is a local collaboration transport, not a spending authority, so it has
+**no token limits of its own**. Every model request a Wire conversation turn
+makes is admitted, reserved and settled by Pulse like any other request (see
+[Pulse cost guard limits](#pulse-cost-guard-limits) below), under one
+conversation that all autonomous Wire turns share, and is bound by the limits
+you chose there, finite or `unlimited`. Each model call gets the same output
+allowance as your own chats (your **response reserve**,
+`response_reserve_tokens`); there is no smaller Wire-only output cap.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `wire_autonomy_tokens_per_hour` | 30000 | Provider-reported tokens Wire conversation turns may use in a rolling hour |
-| `wire_autonomy_tokens_per_day` | 120000 | The same over a rolling day |
-
-A Wire turn runs under its own hard allowance of about 20,000 tokens, with
-every model call capped at 1,024 output tokens, and starts only if the remaining
-budget covers that. It does not use your **response reserve**
-(`response_reserve_tokens`, the setting that caps your own turns), so changing
-the reserve never changes it. If the caps are set below the allowance, no Wire
-turn will start; the Lumina console logs `holding events: budget`.
+Older versions kept a private hourly and daily token cap for Wire. Those
+settings, `wire_autonomy_tokens_per_hour` and `wire_autonomy_tokens_per_day`,
+and the `wire_autonomy_spend` record behind them are now **ignored**: Lumina
+neither reads nor writes them, and leaves any existing values exactly as they
+are. Wire conversations are still stopped by the emergency stop and by runaway
+suspension, run one turn at a time, and are paced by the relay's own turn limits
+(see [Channels](channels.md#aivengers-wire--conversations-experimental-default-off)).
 
 ## Pulse cost guard limits
 
