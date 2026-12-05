@@ -20,6 +20,18 @@ pip install -r requirements.txt
 playwright install chromium
 ```
 
+Before launching, check the SQLite library selected by this Python interpreter:
+
+```bash
+python scripts/check_sqlite_runtime.py --json
+```
+
+SQLite 3.51.0 and 3.51.1 have a known concurrent WAL connection deadlock.
+`sqlite3` being part of Python does not select a corrected native library.
+For the validated Linux Conda package identities, maintenance checks and rollback
+procedure, see [SQLite runtime maintenance](sqlite-runtime.md). The check does
+not install packages, open your saved databases or start inference.
+
 ### macOS
 
 ```bash

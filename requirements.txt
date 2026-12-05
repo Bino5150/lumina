@@ -46,7 +46,8 @@ pyenchant==3.3.0                # spellcheck backend for the message box —
                                  # Skynet: aspell-en + hunspell-en-us)
 
 # ── Data / Storage ────────────────────────────────────────────────────────────
-# sqlite3 — stdlib, no install needed
+# sqlite3 is stdlib, but its native SQLite library comes from the Python runtime.
+# Avoid SQLite 3.51.0/3.51.1; see docs/sqlite-runtime.md and the managed Conda manifest.
 
 # ── Diff / Patch ─────────────────────────────────────────────────────────────
 # difflib — stdlib, no install needed
