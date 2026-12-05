@@ -127,6 +127,19 @@ def may_control_pulse(ingress) -> bool:
                                  IngressKind.TELEGRAM_RELAYED_TEXT))
 
 
+def may_set_pulse_policy(ingress) -> bool:
+    """PULSE-REFORGE-01 -- choosing a cumulative token ceiling (a number,
+    "unlimited" or the shipped default) changes how much a paid provider may
+    be asked for, so it is narrower than may_control_pulse: only a genuine
+    minted envelope for text the owner typed into the DESKTOP chat input.
+    Authenticated owner Telegram text may run the other /pulse actions but
+    never this one. No tool, model, child, peer message, retrieved content or
+    relayed channel can mint such an envelope."""
+    return (type(ingress) is OperatorIngress
+            and ingress._mint is _MINT
+            and ingress.kind is IngressKind.LOCAL_TEXT_SUBMISSION)
+
+
 #: The one action name that may release the Wire seat to a restored copy.
 WIRE_SEAT_RELEASE_ACTION = "wire_seat_release"
 

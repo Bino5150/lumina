@@ -103,12 +103,28 @@ turn will start; the Lumina console logs `holding events: budget`.
 
 ## Pulse cost guard limits
 
-Before any request to a paid provider, Lumina reserves a conservative token
-amount for it and refuses it if a limit would be passed (see
+Before any chat, tool-round, final-stream or utility request to a paid
+provider, Lumina reserves a conservative token amount for it and refuses it if
+a limit would be passed (see
 [Pulse cost guard](security.md#pulse-cost-guard)). This is **token exposure,
 not a dollar ceiling**: Lumina does not model provider prices yet. **U** is
-uncached input plus output; **T** is all input, cached included. The limits
-have no Settings fields. Change them in `prefs.json` (restart to apply):
+uncached input plus output; **T** is all input, cached included. The four
+cumulative limits are yours to choose, from the desktop chat, and a change
+applies to the very next request with no restart:
+
+```text
+/pulse limits
+/pulse limit <conversation|lane> <uncached|total> <number|unlimited|default>
+```
+
+`/pulse limits` shows each limit, whether it is the shipped default or your own
+setting, and your use against it. A number may end in `k`, `m` or `b` (`60m`
+is 60,000,000). `default` returns that limit to the shipped default. The exact
+word `unlimited` selects **no cumulative limit** for that one limit.
+
+The command stores the value under these keys in `prefs.json` (editing the
+file by hand still works, but only applies at the next restart; `/pulse limits`
+tells you when the file and the running value differ):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -120,8 +136,31 @@ have no Settings fields. Change them in `prefs.json` (restart to apply):
 
 A missing key uses the default. Only the exact value `"unlimited"` turns a
 limit off, and `/pulse status` shows it. Any other invalid value refuses
-paid requests until it is fixed. Your existing per-request context and
-response limits are unchanged.
+paid requests until it is fixed; `/pulse limit` repairs it without a restart.
+Existing installations keep exactly the limits they have now until you choose
+otherwise.
+
+**What `unlimited` does and does not mean.** It removes that one cumulative
+limit and nothing else. It applies to **ledgered** requests only: the vision
+specialist's paid call is not on the ledger yet, so `unlimited` is not a
+statement that all spend is visible. Every ledgered request is still written to
+the dispatch ledger before it is sent and settled afterward, `/pulse status` still counts
+it, and the circuit breaker, unknown-outcome accounting, restore reconciliation,
+tool permissions, the per-turn and per-request limits and the Emergency Stop are
+unchanged. The breaker threshold is not a limit and is not changed by this
+command. A limit in force in your provider account is outside Lumina's control.
+
+These are **spending limits**. They are a different axis from the context
+and memory-injection limits in [Backend Abstraction](#backend-abstraction)
+and the [agent rounds and tool-call limits](#agent-rounds-and-tool-call-limits):
+choosing `unlimited` here never makes a request carry more context, and a
+smaller memory or context limit never changes what Pulse counts.
+
+`/pulse limit` works only from the desktop chat, never from Telegram, a
+model, a tool or a background task. Each change is recorded in the dispatch
+ledger with where it came from, the previous value and the new one.
+`/pulse renew` only has an effect while a conversation limit is selected.
+Your existing per-request context and response limits are unchanged.
 
 ## Backend Abstraction
 

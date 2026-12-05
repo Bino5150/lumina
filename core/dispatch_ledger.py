@@ -54,12 +54,13 @@ import sqlite3
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urlsplit
 
 import config
 from core import wire_seat_gate
+from core.operator_commands import format_tokens
 
 SCHEMA_VERSION = 1
 LEDGER_KIND = "pulse_dispatch_ledger"
@@ -78,6 +79,15 @@ DEFAULTS = {
     "pulse_breaker_transport_failures": 3,
 }
 UNLIMITED = "unlimited"
+
+# PULSE-REFORGE-01 -- audit event kinds for an owner ceiling change (rows in
+# the existing event table; no schema change). The intent is committed before
+# prefs.json is touched, so a crash leaves evidence; prefs.json stays the
+# single source of the effective value.
+POLICY_INTENT = "policy_change_intent"
+POLICY_APPLIED = "policy_change_applied"
+POLICY_ABORTED = "policy_change_aborted"
+POLICY_EVENT_KINDS = frozenset({POLICY_INTENT, POLICY_APPLIED, POLICY_ABORTED})
 
 # ── states ───────────────────────────────────────────────────────────────
 ADMITTED = "admitted"
@@ -285,13 +295,53 @@ class Admission:
     recorded: bool = True
 
 
+_LIMIT_REASONS = {
+    R_MISSION_U: ("conversation", "uncached", "u"),
+    R_MISSION_T: ("conversation", "total-input", "t"),
+    R_LANE_U: ("provider", "uncached", "u"),
+    R_LANE_T: ("provider", "total-input", "t"),
+}
+_LIMIT_SETTING = {R_MISSION_U: "conversation uncached", R_MISSION_T: "conversation total",
+                  R_LANE_U: "lane uncached", R_LANE_T: "lane total"}
+
+
+def _explain_limit(reason: str, detail) -> Optional[str]:
+    """PULSE-REFORGE-01: what actually refused, in fixed words and numbers
+    only (no provider, model or tool text). The allowance is passed by the
+    REQUEST's reservation (estimated input counted as all uncached plus its
+    output allowance), not necessarily by usage so far -- say so."""
+    spec = _LIMIT_REASONS.get(reason)
+    if spec is None or not isinstance(detail, dict):
+        return None
+    try:
+        scope, kind, _ = spec
+        used, reserve, ceiling = int(detail["used"]), int(detail["reserve"]), int(detail["ceiling"])
+        setting = f"/pulse limit {_LIMIT_SETTING[reason]} <number|unlimited>"
+        if scope == "conversation":
+            allotments = int(detail.get("allotments", 1))
+            return (f"this request would pass this conversation's {kind}-token allowance: "
+                    f"{format_tokens(used)} used + {format_tokens(reserve)} reserved by this request "
+                    f"> {format_tokens(ceiling)} ({allotments} allotment(s)) "
+                    f"(owner: /pulse renew, or {setting})")
+        return (f"this request would pass the 24-hour {kind}-token allowance for provider "
+                f"'{detail.get('lane', 'unknown')}': "
+                f"{format_tokens(used)} in the window + {format_tokens(reserve)} reserved by this "
+                f"request > {format_tokens(ceiling)}; older use leaves the window as it ages "
+                f"(owner: {setting})")
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 @dataclass(frozen=True)
 class Refusal:
     reason: str
+    # The numbers behind a limit refusal. Never compared: Refusal(R_MISSION_U)
+    # still equals a populated refusal of that reason.
+    detail: Optional[dict] = field(default=None, compare=False, repr=False)
 
     @property
     def text(self) -> str:
-        return REFUSAL_TEXT.get(self.reason, self.reason)
+        return _explain_limit(self.reason, self.detail) or REFUSAL_TEXT.get(self.reason, self.reason)
 
 
 def _loopback_host(host: Optional[str]) -> bool:
@@ -531,15 +581,19 @@ class DispatchLedger:
                         u, t = self._sum(c, "mission_key=?", (attribution.mission_key,))
                         n = self._mission_allotments(c, attribution.mission_key)
                         if limits.mission_u is not None and u + request.reserve_u > limits.mission_u * n:
-                            return Refusal(R_MISSION_U)
+                            return Refusal(R_MISSION_U, {"used": u, "reserve": request.reserve_u,
+                                                         "ceiling": limits.mission_u * n, "allotments": n})
                         if limits.mission_t is not None and t + request.reserve_t > limits.mission_t * n:
-                            return Refusal(R_MISSION_T)
+                            return Refusal(R_MISSION_T, {"used": t, "reserve": request.reserve_t,
+                                                         "ceiling": limits.mission_t * n, "allotments": n})
                     u, t = self._sum(c, "lane=? AND admitted_at>=?",
                                      (request.lane, now - LANE_WINDOW_SECONDS))
                     if limits.lane_u is not None and u + request.reserve_u > limits.lane_u:
-                        return Refusal(R_LANE_U)
+                        return Refusal(R_LANE_U, {"used": u, "reserve": request.reserve_u,
+                                                  "ceiling": limits.lane_u, "lane": request.lane})
                     if limits.lane_t is not None and t + request.reserve_t > limits.lane_t:
-                        return Refusal(R_LANE_T)
+                        return Refusal(R_LANE_T, {"used": t, "reserve": request.reserve_t,
+                                                  "ceiling": limits.lane_t, "lane": request.lane})
                 c.execute(
                     "INSERT INTO dispatch (receipt_id, incarnation, mission_key, root_turn_id, turn_id, "
                     "operation_kind, phase, lane, backend, model, cost_class, exempt, est_input, "
@@ -658,6 +712,34 @@ class DispatchLedger:
                    provenance.ingress_event_id if provenance else None,
                    json.dumps(kw.get("detail") or {}, sort_keys=True)))
         return uid
+
+    def record_policy_event(self, kind: str, provenance: Provenance, detail: dict) -> str:
+        """PULSE-REFORGE-01: one audit row for an owner ceiling change. Uses the
+        existing event table (no schema change); kinds are a closed set, and
+        the row records the ingress kind and event id like every owner action.
+        Raises LedgerError if it cannot be written."""
+        if kind not in POLICY_EVENT_KINDS:
+            raise ValueError(f"not a policy event kind: {kind}")
+        try:
+            with self._txn() as c:
+                return self._event(c, kind, provenance, detail=detail)
+        except sqlite3.Error as exc:
+            raise LedgerError(type(exc).__name__) from exc
+
+    def policy_history(self, limit: int = 5) -> list:
+        """The newest applied owner ceiling changes, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT at, ingress_kind, detail FROM event WHERE kind=? ORDER BY at DESC LIMIT ?",
+                (POLICY_APPLIED, int(limit))).fetchall()
+        out = []
+        for at, ingress_kind, detail in rows:
+            try:
+                parsed = json.loads(detail)
+            except ValueError:
+                parsed = {}
+            out.append({"at": at, "ingress_kind": ingress_kind, "detail": parsed})
+        return out
 
     def owner_reset_breaker(self, lane: str, provenance: Provenance) -> bool:
         """Close one lane's breaker. Never touches any dispatch row."""

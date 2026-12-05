@@ -58,7 +58,8 @@ from core.operator_commands import (
 )
 from core.operator_ingress import (
     RELAYED_COMMAND_REFUSAL, IngressKind, local_runtime_action, local_text_submission,
-    may_control_pulse, may_dispatch_operator_command, telegram_relayed_text,
+    may_control_pulse, may_dispatch_operator_command, may_set_pulse_policy,
+    telegram_relayed_text,
 )
 from core.personas import list_personas, load_persona
 from core import persistence
@@ -1947,7 +1948,8 @@ class LuminaWindow(QMainWindow):
         mission_key = (f"chat:{self._current_chat_id}"
                        if getattr(self, "_current_chat_id", None) is not None else None)
         reply = pulse_admin.run(argument, ingress_kind=ingress.kind.value,
-                                ingress_event_id=ingress.event_id, mission_key=mission_key)
+                                ingress_event_id=ingress.event_id, mission_key=mission_key,
+                                may_set_policy=may_set_pulse_policy(ingress))
         self.chat_widget.add_operator_message(reply)
         if (ingress.kind is IngressKind.TELEGRAM_RELAYED_TEXT
                 and self._telegram_active_dispatch is not None):

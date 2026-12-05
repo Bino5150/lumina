@@ -120,3 +120,44 @@ def set_if_unset(key_set, mapping: dict) -> str:
         # Exactly what was read plus `mapping`: no defaults are injected, so a
         # set-once write never adds keys an export would have to classify.
         return "set" if save({**current, **mapping}) else "write_failed"
+
+
+def read_strict() -> tuple:
+    """PULSE-REFORGE-01: (status, prefs). status is "ok" with the parsed dict,
+    "absent" with {} (no file yet), or "unreadable" with None (an I/O error,
+    invalid JSON or a non-object document). Unlike load(), unreadable is never
+    reported as empty or defaulted, so a caller can refuse instead of writing
+    over a file it could not read."""
+    refuse_if_production_path(PREFS_PATH)
+    with _update_lock:
+        try:
+            with open(PREFS_PATH, "rb") as f:
+                raw = f.read()
+        except FileNotFoundError:
+            return "absent", {}
+        except OSError:
+            return "unreadable", None
+        try:
+            current = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return "unreadable", None
+        if type(current) is not dict:
+            return "unreadable", None
+        return "ok", current
+
+
+def update_strict(mapping: dict) -> str:
+    """PULSE-REFORGE-01: merge `mapping` into prefs.json from a STRICT read,
+    in ONE critical section, then save atomically.
+
+    update() answers an unreadable prefs.json with the defaults and would
+    then write them over the file; a policy change must never do that. Here an
+    unreadable document answers "unreadable" and nothing is written, so a
+    corrupt file is left exactly as it was for the owner to repair. Exactly
+    what was read plus `mapping` is written: no defaults are injected.
+    Returns "set", "unreadable" or "write_failed"."""
+    with _update_lock:
+        status, current = read_strict()
+        if status == "unreadable":
+            return "unreadable"
+        return "set" if save({**current, **mapping}) else "write_failed"

@@ -305,13 +305,22 @@ A message starting `Pulse cost guard:` means nothing was sent to the provider,
 and no other provider was tried. `/pulse` (desktop, or your Telegram owner
 chat) shows token exposure, open breakers and unknown outcomes.
 
-- **Conversation allowance reached.** This conversation used its token
-  allowance. `/pulse renew` grants one more allotment, as many times as you
-  want, and each renewal is recorded. Earlier usage stays counted. Typing
-  "continue" never renews it.
-- **Provider's 24-hour allowance reached.** Wait for older usage to roll off,
-  or raise `pulse_lane_*` in `prefs.json` ([Settings](settings.md#pulse-cost-guard-limits)).
-  Renewing a conversation does not touch this.
+- **Conversation allowance would be passed.** The message gives the numbers:
+  what this conversation has used, what the refused request would reserve
+  (its estimated input counted as uncached, plus its output allowance, which
+  can be far more than it will really use), and the limit. `/pulse renew`
+  grants one more allotment, as many times as you want, and each renewal is
+  recorded. Or choose the limit yourself from the desktop chat:
+  `/pulse limit conversation uncached <number|unlimited>`. Earlier usage
+  stays counted. Typing "continue" never renews it.
+- **Provider's 24-hour allowance would be passed.** The message gives the
+  numbers for that provider. Wait for older usage to roll off, or choose the
+  limit from the desktop chat: `/pulse limit lane uncached <number|unlimited>`
+  ([Settings](settings.md#pulse-cost-guard-limits)). Renewing a conversation
+  does not touch this.
+- **A limit in settings is invalid.** Paid requests are refused until it is
+  fixed. `/pulse limits` shows which one; `/pulse limit ...` replaces it
+  without a restart.
 - **Circuit breaker open.** Three requests in a row to that provider failed in
   transport (TLS error, reset, timeout). `/pulse reset <lane>` closes it once
   you think the connection is healthy. Nothing is resent, and the failed

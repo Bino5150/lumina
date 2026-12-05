@@ -165,10 +165,12 @@ on a computer listens to a bot at a time.
 
 ## Pulse cost guard
 
-Every request to a provider that might charge for it is first written to the
-**dispatch ledger** (`DATA_DIR/ledger/dispatch_ledger.db`), then sent, then
-settled. Before sending, Lumina reserves a conservative token amount: the
-estimated input, treated as uncached, plus the request's output allowance. It
+Every chat, tool-round, final-stream and utility request to a provider that
+might charge for it is first written to the **dispatch ledger**
+(`DATA_DIR/ledger/dispatch_ledger.db`), then sent, then settled. (Not every
+paid surface is on the ledger yet; see "Not everything is counted" below.)
+Before sending, Lumina reserves a conservative token amount: the estimated
+input, treated as uncached, plus the request's output allowance. It
 refuses the request if that would pass the conversation's or the provider
 lane's limit ([Settings](settings.md#pulse-cost-guard-limits)). A refused
 request is not sent, and no other provider is tried.
@@ -192,6 +194,20 @@ not know provider prices yet.
   your own authenticated Telegram owner chat while remote access is on. It is
   the only operator command Telegram can reach. Each reset, renewal,
   resolution or restore decision is recorded with where it came from.
+- **Not everything is counted yet.** The limits and the breaker apply to
+  **ledgered** requests only. At least one paid request is not on the ledger
+  today: the vision specialist's call. So `unlimited` removes limits on
+  ledgered requests; it is not a statement that all spend is visible. Closing
+  that gap is tracked work, not part of choosing limits.
+- **Choosing the limits.** `/pulse limit` selects a number, `unlimited` or the
+  shipped default for one of the four cumulative limits, with no restart. It
+  is narrower than the rest of `/pulse`: it works only from text you type into
+  the desktop chat, never from Telegram, a model, a tool, a child task or
+  another agent's message. The change is recorded in the ledger (intent first,
+  then result, with where it came from, the previous value and the new one).
+  `unlimited` removes only that limit: requests are still recorded before
+  they are sent, and the breaker, unknown outcomes, tool permissions and the
+  Emergency Stop are unchanged.
 - **Local models.** A request is treated as free only when the backend runs
   models on your computer (LM Studio, Ollama, llama.cpp, vLLM) **and** its
   address is this machine (loopback). These requests never follow a
