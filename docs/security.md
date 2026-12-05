@@ -292,8 +292,11 @@ anything.
 
 What is suspended is a *scope*: everything working for you (your desktop
 chat, Telegram, and the subagents and background tasks they started) shares
-one owner scope, and each public Discord channel and each Wire channel
-(`channel:wire:<name>`) has its own. While a scope
+one owner scope, and each public Discord channel has its own. Wire has its
+own scope for the two channels the house itself uses (`general` and
+`dm.lumina`) and **one shared scope** (`channel:wire:unregistered`) for every
+other, peer-named channel, so a new or renamed Wire channel cannot escape a
+suspension. While a scope
 is suspended:
 
 - **Nothing new starts in it** — no new turn, tool call or model request.

@@ -299,6 +299,25 @@ def channel_scope(transport: str, channel_id) -> str:
     return validate_scope(f"channel:{transport}:{channel_id}")
 
 
+# PULSE-REFORGE-01 / F-3b -- the Wire channel NAME is chosen by whichever peer
+# posts first, and a scope first seen is created unsuspended, so a per-name
+# scope let a renamed or newly created channel escape a suspension. The two
+# structural channels the house itself uses keep their own isolation; every
+# other (peer-named) channel shares ONE stable boundary scope.
+WIRE_REGISTERED_CHANNELS = ("general", "dm.lumina")
+WIRE_BOUNDARY_IDENT = "unregistered"
+WIRE_BOUNDARY_SCOPE = f"channel:wire:{WIRE_BOUNDARY_IDENT}"
+
+
+def wire_channel_scope(channel_name) -> str:
+    """The suspension scope an autonomous Wire turn for `channel_name` runs in.
+    A name that is not a valid scope part still raises ValueError (refused,
+    never folded into the boundary); a registered channel keeps its own scope;
+    anything else shares WIRE_BOUNDARY_SCOPE."""
+    own = channel_scope("wire", channel_name)
+    return own if channel_name in WIRE_REGISTERED_CHANNELS else WIRE_BOUNDARY_SCOPE
+
+
 # ---------------------------------------------------------------------------
 # Recovery events
 # ---------------------------------------------------------------------------
@@ -1061,9 +1080,31 @@ class SuspensionStore:
                                    leases=[], requires_ack=True)
             conn.execute("INSERT INTO scopes VALUES (?, 1, 1, 1, ?)", (scope, sid))
             _audit(conn, now, "scope_created_suspended", scope=scope, suspension_id=sid)
+        elif scope == WIRE_BOUNDARY_SCOPE and self._legacy_wire_suspensions(conn):
+            # Upgrade: per-name Wire scopes written by earlier code that are
+            # still suspended must not be silently dropped now that peer-named
+            # channels share this boundary. The boundary starts suspended
+            # (counts only; peer-chosen names are never copied into evidence)
+            # and only the owner resumes it, exactly like any other scope.
+            sid = _insert_incident(conn, now=now, scope=scope, epoch=1, trigger=RECOVERY_TRIGGER,
+                                   evidence={"reason": "legacy_wire_scope_suspended",
+                                             "suspended_scopes": self._legacy_wire_suspensions(conn)},
+                                   leases=[], requires_ack=False)
+            conn.execute("INSERT INTO scopes VALUES (?, 1, 1, 1, ?)", (scope, sid))
+            _audit(conn, now, "scope_created_suspended", scope=scope, suspension_id=sid)
         else:
             conn.execute("INSERT INTO scopes VALUES (?, 0, 0, 0, NULL)", (scope,))
         return self._scope_row(conn, scope)
+
+    @staticmethod
+    def _legacy_wire_suspensions(conn) -> int:
+        """Suspended per-name Wire scopes other than the boundary and the
+        registered channels (whose isolation is intentional)."""
+        keep = (WIRE_BOUNDARY_SCOPE, *(channel_scope("wire", n) for n in WIRE_REGISTERED_CHANNELS))
+        marks = ",".join("?" * len(keep))
+        return int(conn.execute(
+            f"SELECT COUNT(*) FROM scopes WHERE scope LIKE 'channel:wire:%' AND suspended = 1 "
+            f"AND scope NOT IN ({marks})", keep).fetchone()[0])
 
     def _admission_error(self, exc: Exception) -> AdmissionRefused:
         if isinstance(exc, StoreFault):

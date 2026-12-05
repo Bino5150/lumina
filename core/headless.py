@@ -143,6 +143,9 @@ def suspension_scope_for(channel_id: str, owner: bool):
     # per-channel scope exactly like a public Discord channel.
     if sep and transport in ("discord", "wire") and ident:
         try:
+            if transport == "wire":
+                # F-3b: peer-named channels share one boundary scope.
+                return suspension.wire_channel_scope(ident)
             return suspension.channel_scope(transport, ident)
         except ValueError:
             return None
