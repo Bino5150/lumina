@@ -92,6 +92,14 @@ PREF_TOKENS_PER_DAY = "wire_autonomy_tokens_per_day"
 #: Constant, never read from a persona, a message or a pref.
 WIRE_PEER_PROFILE = "Wire-Peer"
 CHANNEL_ID_PREFIX = "wire-"
+# PULSE-REFORGE-01 / F-3: the Pulse mission (the unit of a cumulative token
+# allowance, core.dispatch_ledger) EVERY autonomous Wire turn is accounted
+# under. The Wire channel NAME is chosen by whichever peer posts first, so it
+# must never be an input to mission identity: a mission derived from it handed
+# each new name a fresh allowance. This is a literal, never built from a message.
+# The channel name still keys the per-turn agent and the suspension scope (a
+# separate surface, deliberately untouched here); only the mission is fixed.
+MISSION_CHANNEL = "wire-autonomy"
 
 #: Actual model-spend caps (provider-reported total tokens), owner-adjustable.
 DEFAULT_TOKENS_PER_HOUR = 30_000
@@ -756,12 +764,19 @@ class WireAutonomy:
             if early:
                 self._finish(attention_id, "declined", note=f"{early} before the turn started")
                 return
-            result = self._turn_fn(
-                prompt=prompt,
-                channel_id=f"{CHANNEL_ID_PREFIX}{message['channel']}",
-                suspension_token=token,
-                on_usage=lambda u: usage.update(u) if isinstance(u, dict) else None,
-            )
+            # F-3: the turn's dispatches are attributed to ONE fixed mission, set
+            # here where the peer input is held. The headless chat() below opens
+            # its own attribution with the peer-derived channel id, but a
+            # chat-less turn inherits its enclosing mission rather than minting one.
+            from core import dispatch_ledger
+
+            with dispatch_ledger.attribution(channel_id=MISSION_CHANNEL):
+                result = self._turn_fn(
+                    prompt=prompt,
+                    channel_id=f"{CHANNEL_ID_PREFIX}{message['channel']}",
+                    suspension_token=token,
+                    on_usage=lambda u: usage.update(u) if isinstance(u, dict) else None,
+                )
         except Exception as exc:  # the turn itself blew up
             self._charge(usage, prompt_chars=len(prompt), ran=bool(usage))
             self._log(f"turn raised {type(exc).__name__} id={attention_id[:12]}")
