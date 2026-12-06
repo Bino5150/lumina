@@ -241,16 +241,15 @@ class ContextManager:
         palace_had_untrusted = False
         if self.owner:
             try:
-                from tools.palace import build_context_block, estimate_tokens
+                from tools.palace import build_resident_block, estimate_tokens
                 import config
                 base_tokens = estimate_tokens(self.system_prompt)
                 reserved = config.RESPONSE_RESERVE_TOKENS
                 palace_budget = max(100, config.MAX_CONTEXT_TOKENS - base_tokens - tool_budget - reserved)
-                palace_block, palace_had_untrusted = build_context_block(
+                palace_block, palace_had_untrusted = build_resident_block(
                     max_tokens=palace_budget,
                     inject_limit=config.MEMORY_INJECT_LIMIT,
                     pin_tag=f"session:{chat_id}" if chat_id else None,
-                    return_meta=True,
                 )
             except Exception as e:
                 print(f"[PALACE] injection failed: {e}", flush=True)

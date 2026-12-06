@@ -112,7 +112,7 @@ def test_real_context_render_component_sum_and_no_private_content(monkeypatch, t
     from core import persistence
     from tools import palace, projects
     monkeypatch.setattr(persistence, "load", lambda: {"human_bio": "synthetic private bio", "human_profile_curated": "synthetic notes"})
-    monkeypatch.setattr(palace, "build_context_block", lambda **kwargs: ("synthetic private palace π", True))
+    monkeypatch.setattr(palace, "build_resident_block", lambda **kwargs: ("synthetic private palace π", True))
     projectlist = tmp_path / "projectlist.md"
     projectlist.write_text("synthetic projects")
     monkeypatch.setattr(projects, "PROJECTLIST", str(projectlist))

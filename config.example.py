@@ -170,6 +170,13 @@ TOOL_RESULT_MAX_CHARS = _backend_ctx.get("tool_result_max_chars", _ctx_default["
 # choices, not something that varies by which model is answering.
 TOOL_BUDGET_TOKENS      = _p.get("tool_budget_tokens", 13500)
 RESPONSE_RESERVE_TOKENS = _p.get("response_reserve_tokens", 4096)
+# PALACE-REFORGE-01 P2-B -- the owner's Memory Palace block is rendered as the
+# derived resident view (tools/palace_view.py): same selection as before, but
+# oversized rolling closets show their newest entries in full plus pointers
+# to older entries that palace_recall(ref=...) reads exactly. False restores
+# the legacy full-text block (tools.palace.build_context_block) unchanged.
+# A code constant, not a user preference.
+PALACE_RESIDENT_VIEW = True
 # PULSE-TRANSPORT-COST-GUARD-01 -- token exposure limits enforced by the
 # dispatch ledger (core/dispatch_ledger.py) before any potentially billable
 # provider request. TOKEN accounting, not a dollar ceiling. U = uncached input

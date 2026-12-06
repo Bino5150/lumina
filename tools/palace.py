@@ -1005,6 +1005,7 @@ def palace_store(
         conn.commit()
     finally:
         conn.close()
+    _note_resident_insert(closet_id=result.get("closet_id"), drawer_id=result.get("drawer_id"))
     return result
 
 
@@ -1122,6 +1123,7 @@ def palace_store_hall(content: str, hall: str = "facts", layer: int = 2,
         conn.commit()
     finally:
         conn.close()
+    _note_resident_insert(hall_id=hall_id)
     return hall_id
 
 
@@ -1288,6 +1290,93 @@ def build_context_block(max_tokens: int = 400, inject_limit: int = None, pin_tag
         block = "\n".join(lines)
 
     return (block, any_untrusted) if return_meta else block
+
+
+# ── Resident view (PALACE-REFORGE-01 P2-B) ────────────────────────────────────
+#
+# build_resident_block() is what ContextManager injects for the owner. It
+# renders tools.palace_view's derived view of exactly the sources
+# build_context_block() selects (same layers, withheld/L3 exclusion, pins,
+# decay order, inject_limit and stored-token_est budget), so it never adds or
+# drops a memory -- it only shortens oversized rolling closets to their newest
+# entries plus pointers that palace_recall(ref=...) reads back exactly.
+#
+# Publication: one process-wide ResidentViewPublisher decides when a rebuilt
+# view goes live. An ordinary insert committed by palace_store() or
+# palace_store_hall() is journaled and may wait until the next ROOT turn (it
+# is already durable and searchable); every other change -- withholding,
+# layer or trust changes, extraction, undo, restore, edits, anything
+# unexplained -- rebuilds before the next use. The boundary is the root turn
+# id read from core.dispatch_ledger's attribution (never set here): a native
+# recovery continuation keeps its root, so it is NOT a publication boundary
+# (context.assembly.v1.0.0 section 3). No root turn id means no deferral.
+# Any failure in this path falls back to the legacy render of the current
+# database, i.e. to the pre-P2-B behavior.
+
+RESIDENT_REF_HINT = ("(Lines in ⟨…⟩ stand in for older entries of a closet; "
+                     "palace_recall with ref set to a palace:… reference reads that entry exactly.)")
+
+_resident_publisher = None
+_resident_publisher_lock = threading.Lock()
+
+
+def _resident_view_publisher():
+    global _resident_publisher
+    with _resident_publisher_lock:
+        if _resident_publisher is None:
+            from tools.palace_view import ResidentViewPublisher
+            _resident_publisher = ResidentViewPublisher()
+        return _resident_publisher
+
+
+def _note_resident_insert(*, closet_id=None, drawer_id=None, hall_id=None) -> None:
+    """Journal a committed ordinary insert. Never raises: a journal miss only
+    makes the next publication immediate (fail closed)."""
+    try:
+        _resident_view_publisher().note_ordinary_write(
+            closet_id=closet_id, drawer_id=drawer_id, hall_id=hall_id)
+    except Exception:
+        pass
+
+
+def _publication_boundary():
+    try:
+        from core.dispatch_ledger import current_attribution
+        attribution = current_attribution()
+    except Exception:
+        return None
+    return getattr(attribution, "root_turn_id", None) if attribution is not None else None
+
+
+def build_resident_block(max_tokens: int = 400, inject_limit: int = None, pin_tag: str = None):
+    """Returns (block, any_untrusted), like build_context_block(return_meta=True).
+
+    any_untrusted is the same closet/hall-level signal legacy reports for the
+    same selection; it only folds the soft provenance reminder on."""
+    if not getattr(config, "PALACE_RESIDENT_VIEW", True):
+        return build_context_block(max_tokens=max_tokens, inject_limit=inject_limit,
+                                   pin_tag=pin_tag, return_meta=True)
+    try:
+        from tools.palace_view import load_sources
+        conn = get_db()
+        try:
+            sources = load_sources(conn, pin_tag)
+        finally:
+            conn.close()
+        view, _event = _resident_view_publisher().get(
+            sources, scope=("owner", pin_tag, max_tokens, inject_limit),
+            root_turn_id=_publication_boundary(), max_tokens=max_tokens,
+            inject_limit=inject_limit)
+        text = view.text
+        if text and "palace:" in text:
+            head, _, rest = text.partition("\n")
+            text = f"{head}\n{RESIDENT_REF_HINT}\n{rest}"
+        return text, view.any_untrusted
+    except Exception as e:
+        print(f"[PALACE] resident view unavailable ({type(e).__name__}); legacy block used",
+              flush=True)
+        return build_context_block(max_tokens=max_tokens, inject_limit=inject_limit,
+                                   pin_tag=pin_tag, return_meta=True)
 
 
 # ── Recall (L3 search) ─────────────────────────────────────────────────────────

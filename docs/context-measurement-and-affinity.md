@@ -12,8 +12,8 @@ conservative reservation basis, and provider-reported usage. JSON-body size
 excludes HTTP headers and does not establish the provider's token count or
 chat-template prefix. A render fingerprint establishes byte equality inside
 one process namespace; it does not establish source freshness, authorization
-or provider cache reuse. The legacy Palace has no derived projection manifest
-and is labeled `legacy_no_manifest`.
+or provider cache reuse. The Palace component is labeled `legacy_no_manifest`:
+the resident view's projection fields are not linked into these measurements.
 
 `context.usage` joins the existing dispatch receipt and records adapter-normalized
 input, cache reads/writes, output and the reasoning subset before Pulse parses

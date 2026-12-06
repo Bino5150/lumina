@@ -4,9 +4,9 @@ A *derived*, discardable, rebuildable representation of what
 `tools.palace.build_context_block()` injects. Authoritative records
 (closets, drawers, halls) are only ever READ here; nothing in this module
 writes to the database. Implements the Palace side of the frozen shared
-manifest `context.assembly.v1.0.0` (sha256 34c6d8eb...). Not wired into
-request assembly in this slice: no call site uses it, so shipped behavior
-is unchanged.
+manifest `context.assembly.v1.0.0` (sha256 34c6d8eb...). Wired in P2-B:
+tools.palace.build_resident_block() renders it for the owner's system
+prompt (core/context.py), with the legacy block as switch-off and fallback.
 
 Representation rules (deterministic; no model call, no paraphrase):
 
@@ -348,11 +348,48 @@ def key_terms(bodies, which, limit, label, cache=None):
     return [first[k][2] for k in sorted(chosen, key=lambda k: first[k][:2])]
 
 
+_RENDER_MEMO = collections.OrderedDict()
+_RENDER_MEMO_MAX = 1024
+_RENDER_MEMO_LOCK = threading.Lock()
+
+
+def _render_key(closet, drawers, cap, max_index) -> str:
+    """Digest of every input render_closet reads, so a memo hit can only
+    return what a fresh render would."""
+    h = hashlib.sha256()
+    for part in (BUILDER_VERSION, cap, max_index, closet["id"], closet["wing"], closet["room"],
+                 closet["compressed"]):
+        h.update(repr(part).encode("utf-8", "surrogatepass")); h.update(b"\x00")
+    for d in drawers:
+        for part in (d["id"], d["untrusted"], d["created_at"], d["content"]):
+            h.update(repr(part).encode("utf-8", "surrogatepass")); h.update(b"\x00")
+    return h.hexdigest()
+
+
 def render_closet(closet, drawers, cap=None, max_index=None):
     """Returns (text, info). text is byte-identical to stored text unless
-    the closet is an oversized, unambiguously segmentable L2 closet."""
+    the closet is an oversized, unambiguously segmentable L2 closet.
+    Memoized per closet on a digest of all its inputs (bounded), so a
+    rebuild after one write re-renders only the closets that changed."""
     cap = CLOSET_CAP_CHARS if cap is None else cap
     max_index = INDEX_MAX_ENTRIES if max_index is None else max_index
+    if len(closet["compressed"]) <= cap:
+        return _render_closet(closet, drawers, cap, max_index)
+    key = _render_key(closet, drawers, cap, max_index)
+    with _RENDER_MEMO_LOCK:
+        hit = _RENDER_MEMO.get(key)
+        if hit is not None:
+            _RENDER_MEMO.move_to_end(key)
+            return hit[0], dict(hit[1])
+    text, info = _render_closet(closet, drawers, cap, max_index)
+    with _RENDER_MEMO_LOCK:
+        _RENDER_MEMO[key] = (text, dict(info))
+        while len(_RENDER_MEMO) > _RENDER_MEMO_MAX:
+            _RENDER_MEMO.popitem(last=False)
+    return text, info
+
+
+def _render_closet(closet, drawers, cap, max_index):
     text = closet["compressed"]
     info = {"closet_id": closet["id"], "mode": "verbatim", "segments": None,
             "verbatim_segments": None, "indexed": 0, "pointer_only": 0, "range_pointed": 0}
@@ -395,8 +432,10 @@ def render_closet(closet, drawers, cap=None, max_index=None):
     brackets = [_bracket_prefix(sg, label) for sg in segs]
     bodies = [sg[len(br):] for sg, br in zip(segs, brackets)]
 
+    term_cache = {}
+
     def cue(which, limit):
-        ts = key_terms(bodies, which, limit, label)
+        ts = key_terms(bodies, which, limit, label, cache=term_cache)
         trust = " · lower-trust source" if any(brackets[i] for i in which) else ""
         return (f" · terms: {', '.join(ts)}" if ts else "") + trust
 
@@ -408,7 +447,7 @@ def render_closet(closet, drawers, cap=None, max_index=None):
                 else closet_ref(closet["id"], 0, ranged[-1],
                                 SEGMENT_SEP.join(segs[i] for i in ranged)))
         lines.append(f"⟨older segments 0–{ranged[-1]} ({n} chars): {span}{cue(ranged, TERMS_PER_RANGE)}⟩")
-        info["range_terms"] = len(key_terms(bodies, ranged, TERMS_PER_RANGE, label))
+        info["range_terms"] = len(key_terms(bodies, ranged, TERMS_PER_RANGE, label, cache=term_cache))
     for i in indexed:
         lead = entries[i]
         when = f" {drawers[i]['created_at'][:10]}" if use_drawer_ids else ""
@@ -536,12 +575,22 @@ def _inventory_map(src: Sources) -> dict:
 
 class ResidentViewPublisher:
     """Decides WHEN a rebuilt view becomes the resident one. Never writes
-    memory, never grants authority. Thread-safe."""
+    memory, never grants authority. Thread-safe.
 
-    def __init__(self, emit=None):
+    Each scope keeps its own published view and its own journal cursor, so
+    one scope publishing never consumes another scope's explanation. The
+    number of cached scopes is bounded (least recently used is dropped; a
+    dropped scope simply publishes afresh on its next use)."""
+
+    MAX_SCOPES = 8
+
+    def __init__(self, emit=None, max_scopes=None):
         self._lock = threading.Lock()
-        self._views = {}          # scope -> (view, inventory_map, root_turn_id)
-        self._journal = []        # explained ordinary inserts awaiting publication
+        # scope -> (view, inventory_map, boundary_id, retire_reason, journal_seq)
+        self._views = collections.OrderedDict()
+        self._journal = []        # (seq, entry): explained ordinary inserts
+        self._seq = 0
+        self._max_scopes = max_scopes or self.MAX_SCOPES
         self._emit = emit or (lambda event: None)
 
     def note_ordinary_write(self, *, closet_id=None, drawer_id=None, hall_id=None, new_closet=False):
@@ -549,23 +598,26 @@ class ResidentViewPublisher:
         ordinary insert (new drawer appended to a closet, or a new hall row).
         Anything not explained here is treated as safety-class."""
         with self._lock:
-            self._journal.append({"closet_id": closet_id, "drawer_id": drawer_id,
-                                  "hall_id": hall_id, "new_closet": new_closet})
+            self._seq += 1
+            self._journal.append((self._seq, {"closet_id": closet_id, "drawer_id": drawer_id,
+                                              "hall_id": hall_id, "new_closet": new_closet}))
 
     def note_safety_event(self, reason: str):
         if reason not in REASONS or reason == "ordinary_publication":
             reason = "other_safety"
         with self._lock:
             for scope in list(self._views):
-                self._views[scope] = (None, None, None, reason)
+                self._views[scope] = (None, None, None, reason, self._seq)
             self._journal.clear()
 
-    def _explained(self, old: dict, new: dict) -> bool:
+    def _explained(self, old: dict, new: dict, since: int) -> bool:
         changed = {k for k in set(old) | set(new) if old.get(k) != new.get(k)}
         if not changed:
             return True
         allowed = set()
-        for j in self._journal:
+        for seq, j in self._journal:
+            if seq <= since:
+                continue
             if j["drawer_id"] is not None:
                 allowed.add(("d", j["drawer_id"]))
             if j["hall_id"] is not None:
@@ -590,34 +642,50 @@ class ResidentViewPublisher:
                 return False
         return True
 
+    def _trim(self):
+        """Drop journal entries every cached scope has already published past."""
+        if not self._views:
+            self._journal.clear()
+            return
+        floor = min(v[4] for v in self._views.values())
+        self._journal = [(q, j) for q, j in self._journal if q > floor]
+
     def get(self, src: Sources, *, scope: tuple, root_turn_id, max_tokens: int, inject_limit):
         """Return (view, event|None). Authorization (owner/channel/soul scope,
         withheld) must still be checked by the caller on every request;
-        the scope key only partitions cached views."""
+        the scope key only partitions cached views. root_turn_id is the
+        publication boundary key: explained inserts wait while it is
+        unchanged, and None never defers."""
         new_map = _inventory_map(src)
         with self._lock:
             cur = self._views.get(scope)
+            if cur is not None:
+                self._views.move_to_end(scope)
             old_view = cur[0] if cur else None
             if cur is None:
                 reason, immediate = "ordinary_publication", True        # first publication for scope
             elif cur[0] is None:
                 reason, immediate = cur[3], True                        # safety event / retire
             else:
-                view, old_map, published_turn = cur[0], cur[1], cur[2]
+                view, old_map, published_turn, _, since = cur
                 if old_map == new_map:
                     return view, None
-                if self._explained(old_map, new_map):
+                if self._explained(old_map, new_map, since):
                     if root_turn_id is not None and published_turn == root_turn_id:
                         # Deferral: the write is already durable and retrievable;
-                        # resident publication waits for the next ROOT turn.
+                        # resident publication waits for the next turn boundary.
+                        pending = sum(1 for q, _ in self._journal if q > since)
                         return view, {"kind": "deferred", "reason": "ordinary_publication",
-                                      "immediate": False, "pending": len(self._journal)}
+                                      "immediate": False, "pending": pending}
                     reason, immediate = "ordinary_publication", False
                 else:
                     reason, immediate = "other_safety", True            # unexplained: fail closed
             view = build_view(src, max_tokens, inject_limit, scope=scope)
-            self._views[scope] = (view, new_map, root_turn_id, None)
-            self._journal.clear()
+            self._views[scope] = (view, new_map, root_turn_id, None, self._seq)
+            self._views.move_to_end(scope)
+            while len(self._views) > self._max_scopes:
+                self._views.popitem(last=False)
+            self._trim()
             event = invalidation_event(old_view, view, reason, immediate)
             self._emit(event)
             return view, event
@@ -627,7 +695,8 @@ class ResidentViewPublisher:
         if reason not in ("restore", "soul_switch"):
             reason = "other_safety"
         with self._lock:
-            self._views = {s: (None, None, None, reason) for s in self._views}
+            for scope in list(self._views):
+                self._views[scope] = (None, None, None, reason, self._seq)
             self._journal.clear()
 
 

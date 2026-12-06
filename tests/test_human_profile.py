@@ -21,6 +21,7 @@ def no_real_palace(monkeypatch):
     """Keep palace_block out of these tests entirely -- only human_block is
     under test here."""
     monkeypatch.setattr(palace, "build_context_block", lambda **kw: "")
+    monkeypatch.setattr(palace, "build_resident_block", lambda **kw: ("", False))
 
 
 def _fake_prefs(**overrides):

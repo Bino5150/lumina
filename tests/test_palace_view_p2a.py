@@ -1,6 +1,7 @@
 """PALACE-REFORGE-01 P2-A: derived resident view (tools/palace_view.py).
 
-The view is additive and unwired in this slice. These tests pin its
+The view was added unwired in P2-A (P2-B wires it; see
+test_palace_resident_wiring_p2b.py). These tests pin its
 contract against the REAL legacy renderer (tools.palace.build_context_block)
 on an isolated temp DB:
 

@@ -54,6 +54,26 @@ Content is compressed (AAAK compression) to fit more into fewer tokens,
 while exact names, emails, URLs, hashes, and other opaque identifiers are
 protected from lossy abbreviation.
 
+**What Lumina sees each turn.** For the owner, the system prompt carries a
+Memory Palace block: Layers 0 and 1, the newest Hall entries, the current
+session's pinned closet, and Layer 2 closets in decay order up to the
+backend's memory inject limit, as far as the token budget allows. A Layer 2
+closet whose stored text runs past about 6,000 characters is shortened: its
+newest entries appear in full, the next older ones as index lines (the whole
+entry, a sentence-complete lead, or only a reference with a few exact key
+terms), and the oldest as one range reference. Everything shown is stored text,
+in order; a lead is left out when the hidden rest of an entry, or a newer
+hidden entry, carries negation, correction or uncertainty wording. The
+references (`palace:drawer/<id>`, `palace:closet/<id>#<i>~<digest>`) read
+back exactly with `palace_recall` (below); if a tool profile disables
+`palace_recall`, they can't be followed in that session. A memory saved
+during a turn is stored and searchable at once and joins this block at the
+next turn you start (an automatic recovery continuation of the same turn
+does not count); withholding, edits, promotions and any other change take
+effect before the next model call. Other sessions (guests, external channels) get
+no Palace block. `PALACE_RESIDENT_VIEW = False` in `config.py` restores the
+earlier full-text block.
+
 **Search is keyword-based, not full-text-indexed.** `palace_recall` uses a
 literal SQL substring match (percent, underscore and backslash match themselves) — there is no FTS5 table backing the
 MemPalace. (FTS5 genuinely does back two *other* subsystems — see [Chat
