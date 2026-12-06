@@ -124,7 +124,7 @@ separate from Browser Companion below — neither falls back to the other.
 |---|---|
 | `palace_remember` | Write into the Wings/Rooms/Closets/Drawers hierarchy. Layers 0/1 are owner-granted only: asking for one stores at Layer 2 and stages a promotion request for you to review in Pending Actions. |
 | `palace_hall` | Store a cross-cutting fact in a Hall (facts/events/preferences/advice/discoveries). Layers 0/1 follow the same rule as `palace_remember`. |
-| `palace_recall` | Literal Drawer search, wing narrowing, default 5/max 20; source IDs and explicit provenance, excluding withheld/ineligible records. |
+| `palace_recall` | Literal Drawer search, wing narrowing, default 5/max 20; source IDs and explicit provenance, excluding withheld/ineligible records. With a *ref* argument instead of *query*, reads one record exactly (`drawer:<id>`, `palace:drawer/<id>`, closet segment references) in bounded pages from *offset*, with provenance and later entries of the same closet; withheld, missing and stale references return no content. |
 | `palace_status` | MemPalace state/summary. |
 | `palace_review_writes` | List flagged/reviewable writes. |
 | `palace_undo_write` | Undo a single dream or compaction write in the nightstand (provenance-stamped by this version); refuses anything else. |

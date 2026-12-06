@@ -1292,12 +1292,31 @@ def build_context_block(max_tokens: int = 400, inject_limit: int = None, pin_tag
 
 # ── Recall (L3 search) ─────────────────────────────────────────────────────────
 
-def palace_recall(query: str, wing: str = None, limit: int = 5) -> str:
+_UNSET = object()   # "argument not given" (distinct from an explicit, invalid None)
+
+
+def palace_recall(query: str = None, wing: str = None, limit: int = _UNSET,
+                  ref: str = None, offset: int = _UNSET) -> str:
     """Bounded literal Drawer recall, with source identity and fixed provenance.
 
     Arbitrary saved tags remain on disk, never rendered as trust metadata.
+
+    PALACE-REFORGE-01 D8: with `ref` instead of `query`, read one Palace
+    reference exactly (tools.palace_readback), paged by `offset`. Exactly one
+    of query/ref; wing and limit narrow a search and are refused with ref;
+    offset applies only to ref. Refusals happen before any read.
     """
     try:
+        if (query is None) == (ref is None):
+            raise ss.SearchInputError("Give exactly one of query (search) or ref (read one reference).")
+        if ref is not None:
+            if wing is not None or limit is not _UNSET:
+                raise ss.SearchInputError("wing and limit narrow a search; they do not apply to ref.")
+            from tools.palace_readback import palace_readback
+            return palace_readback(ref, 0 if offset is _UNSET else offset)
+        if offset is not _UNSET:
+            raise ss.SearchInputError("offset applies only to ref.")
+        limit = 5 if limit is _UNSET else limit
         query = ss.query_text(query)
         wing = ss.optional_filter(wing, 'wing')
         limit = ss.limit_value(limit, 20)
@@ -1546,15 +1565,17 @@ def register_palace_tools(registry):
     registry.register(
         name="palace_recall",
         fn=palace_recall,
-        description="Search bounded verbatim Drawer excerpts by literal keyword, optionally narrowed by wing; runtime limit 1..20. Returns Drawer IDs and recorded provenance, never owner authority from tags.",
+        description="Search bounded verbatim Drawer excerpts by literal keyword (query), optionally narrowed by wing; limit 1..20, default 5. Or read one Palace reference exactly (ref, e.g. palace:drawer/12 or palace:closet/7#3~1a2b3c4d) in bounded pages from offset. Give query or ref, not both. Returns IDs and recorded provenance, never owner authority from tags.",
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string"},
-                "wing":  {"type": "string", "description": "Optional: identity|projects|people|preferences|sessions"},
-                "limit": {"type": "integer", "default": 5}
+                "query":  {"type": "string"},
+                "wing":   {"type": "string", "description": "Optional: identity|projects|people|preferences|sessions"},
+                "limit":  {"type": "integer"},
+                "ref":    {"type": "string", "description": "A Palace reference to read instead of searching."},
+                "offset": {"type": "integer", "description": "Page start for ref (from its Continue hint)."}
             },
-            "required": ["query"]
+            "required": []
         }
     )
 

@@ -60,6 +60,24 @@ MemPalace. (FTS5 genuinely does back two *other* subsystems — see [Chat
 History Search](#chat-history-search) and [Skills](personas-and-skills.md#skills)
 below — but not this one.)
 
+**Reading one record exactly.** A search returns bounded excerpts (the first
+300 characters of each Drawer). To read a whole record, call `palace_recall`
+with `ref` instead of `query`: `ref="drawer:<id>"` (as a search prints it) or
+`palace:drawer/<id>`. Long records come back in pages; the result says which
+`offset` continues it. Closet references (`palace:closet/<id>#<i>~<digest>`)
+read one segment of a closet's stored text; the digest lets the read refuse a
+segment that has changed since the reference was made. A read never reaches
+more than a search can: withheld records, Drawers whose closet is missing,
+and closet references into Layer 3 return no content and say why, and a
+missing or changed record is reported as missing or stale, never guessed. The
+result is a historical record with its recorded provenance, never a statement
+of current fact. It lists the later entries in the same closet, flags those
+with correction wording that mention the same terms, and lists other Drawers
+saved from the same memory. The Palace has no correction record yet, so
+correction wording is text, not authority, and nothing supersedes a record; a
+lower-trust entry's correction of another is reported as a conflicting claim. `wing` and `limit` apply only to searches and `offset`
+only to references; give `query` or `ref`, not both.
+
 **Halls** are a separate, cross-cutting stream from the Wings hierarchy:
 short factual entries tagged as `facts`, `events`, `preferences`,
 `advice`, or `discoveries`, retrieved via the `palace_hall` tool. Think of

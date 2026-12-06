@@ -249,7 +249,11 @@ def test_only_save_memory_can_set_a_source_link():
     database may keep only the foreign keys the runtime declares, and two of
     them are the source links. So the restore engine may mention it, but only
     as data in its _SHIPPED_FOREIGN_KEYS allow-list (or in a comment) -- never
-    in SQL, a call or anything that writes."""
+    in SQL, a call or anything that writes.
+
+    Palace readback (PALACE-REFORGE-01 D8) READS the link to list other
+    drawers derived from the same source memory. Like promotion, every
+    mention is a read: a SELECT or a row key."""
     assert "source_memory_id" not in inspect.signature(palace.palace_store).parameters
     assert "source_memory_id" not in inspect.signature(palace.palace_store_hall).parameters
 
@@ -279,15 +283,16 @@ def test_only_save_memory_can_set_a_source_link():
                  and "source_memory_id" in n.value
                  and re.search(r"\b(INSERT|UPDATE)\b", n.value, re.I)) == set()
 
-    # (3) Outside the two lifecycle modules, exactly two modules may mention the
-    # column at all -- owner promotion, where every mention is a read, and
-    # restore, where every mention is allow-list data.
+    # (3) Outside the two lifecycle modules, exactly three modules may mention
+    # the column at all -- owner promotion and Palace readback, where every
+    # mention is a read, and restore, where every mention is allow-list data.
     mentioning = sorted(
         py.relative_to(REPO).as_posix() for py in product_py()
         if py.relative_to(REPO).as_posix() not in ("tools/palace.py", "tools/memory.py")
         and any(t in py.read_text(encoding="utf-8", errors="replace")
                 for t in ("_store_in_conn", "_store_hall_in_conn", "source_memory_id")))
-    assert mentioning == ["core/agent_backup_restore.py", "core/palace_promotion.py"]
+    assert mentioning == ["core/agent_backup_restore.py", "core/palace_promotion.py",
+                          "tools/palace_readback.py"]
 
     restore_rel = "core/agent_backup_restore.py"
     restore_src = (REPO / restore_rel).read_text(encoding="utf-8")
@@ -321,6 +326,15 @@ def test_only_save_memory_can_set_a_source_link():
     assert reads, "promotion is expected to read the link (digest binding + owner display)"
     for fn, value in reads:
         assert value == "source_memory_id" or value.lstrip().upper().startswith("SELECT"), (fn, value)
+
+    readback = [(fn, n.value) for rel, fn, n in scan(
+        lambda n: isinstance(n, ast.Constant) and isinstance(n.value, str)
+        and "source_memory_id" in n.value) if rel == "tools/palace_readback.py"]
+    assert readback, "readback is expected to read the link (same-source lineage)"
+    for fn, value in readback:
+        assert value == "source_memory_id" or value.lstrip().upper().startswith("SELECT"), (fn, value)
+    readback_src = (REPO / "tools" / "palace_readback.py").read_text(encoding="utf-8")
+    assert "_store_in_conn" not in readback_src and "_store_hall_in_conn" not in readback_src
 
     # (4) The promotion WRITE primitives (which live in tools/palace.py, a file
     # the old test never looked inside) do not so much as name the column.
