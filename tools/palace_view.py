@@ -518,6 +518,12 @@ def build_view(src: Sources, max_tokens: int, inject_limit: int | None, *, scope
                 layer_lines.append(text)
                 infos.append(info)
                 counts["associative_" + info["mode"]] += 1
+                if info["mode"] == "indexed_tail":
+                    # Capped closet: original vs resident size, both from text
+                    # already in hand (no legacy rebuild). Characters, not tokens.
+                    counts["capped_closets"] += 1
+                    counts["capped_original_chars"] += len(c["compressed"])
+                    counts["capped_resident_chars"] += len(text)
                 counts["indexed_segments"] += info["indexed"]
                 counts["pointer_only_segments"] += info["pointer_only"]
                 counts["range_pointed_segments"] += info["range_pointed"]
@@ -690,6 +696,22 @@ class ResidentViewPublisher:
             self._emit(event)
             return view, event
 
+    def forget_family(self, family: tuple) -> None:
+        """Drop the published view of EVERY scope that starts with `family`
+        (e.g. ("owner", pin_tag): all budget and inject-limit variants of one
+        logical owner view) while that view is shown as the legacy block. The
+        budget is part of the scope key and moves when the tool set changes
+        (disabling palace_recall shrinks the tool schemas), so forgetting only
+        the current key would leave an older budget's view, and its deferral,
+        cached. The next get() of any variant is a fresh publication, so nothing
+        the legacy block already showed is re-hidden. Other families (another
+        pin) and the journal are untouched."""
+        n = len(family)
+        with self._lock:
+            for scope in [s for s in self._views if s[:n] == family]:
+                del self._views[scope]
+            self._trim()
+
     def retire_all(self, reason: str):
         """Restore / soul switch: every scope loses its view atomically."""
         if reason not in ("restore", "soul_switch"):
@@ -719,5 +741,5 @@ def invalidation_event(old: ResidentView | None, new: ResidentView, reason: str,
     ev.update(affected_prefix_state="measured_proxy", affected_prefix_byte_offset=off,
               affected_suffix_utf8_bytes=len(b) - off,
               affected_suffix_estimated_tokens=(len(b) - off) // 4,
-              estimate_note="chars/4 proxy of the changed suffix; not a provider cache measurement")
+              estimate_note="UTF-8 bytes/4 proxy of the changed suffix; not a provider cache measurement")
     return ev

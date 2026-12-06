@@ -66,6 +66,7 @@ chrome_companion.request chrome_companion.response_dropped
 completion_candidate.accepted completion_candidate.created
 completion_candidate.discarded completion_candidate.reconciled
 context.request context.usage
+palace.render palace.publication palace.readback
 context.inventory.snapshot context.rebuild.compile_finished
 context.rebuild.compile_started context.rebuild.finished context.rebuild.rejected
 context.rebuild.requested context.reconstruction.rejected
@@ -82,6 +83,7 @@ turn.recovery.not_offered turn.recovery.offered turn.recovery.refused
 turn.recovery.started turn.refused turn.started turn.think turn.tool_ceiling_reached turn.vision_route
 turn.vision_tool_capability_notice wire.autonomy.turn_started
 """.split())
+PALACE_LOCAL_ONLY_EVENTS = frozenset({"palace.render", "palace.publication", "palace.readback"})
 BACKENDS = frozenset("""lmstudio ollama llamacpp openai anthropic gemini
 openrouter deepseek groq kimi qwen custom omniroute openai_chatgpt_plan vllm""".split())
 ENUM_FIELDS = {
@@ -126,6 +128,13 @@ ENUM_FIELDS["native_usage_basis"] = frozenset({"adapter_presence", "responses_ze
 ENUM_FIELDS["usage_stage"] = frozenset({"adapter_normalized_pre_ledger"})
 ENUM_FIELDS["projection_state"] = frozenset({"legacy_no_manifest"})
 ENUM_FIELDS["invalidation_state"] = frozenset({"not_implemented"})
+# Source inventory must classify local-only observations too, without
+# authorizing those additional labels in a support ZIP. _project consults
+# ENUM_FIELDS only; this separate vocabulary is solely a discovery guard.
+LOCAL_ENUM_FIELDS = {
+    "projection_state": frozenset({"current", "unavailable"}),
+    "invalidation_state": frozenset({"producer_reported", "unavailable"}),
+}
 ENUM_FIELDS["dispatch_outcome_basis"] = frozenset({"caller_classification"})
 ENUM_FIELDS["dispatch_outcome"] = frozenset({"settled_complete", "settled_usage_missing", "rejected_http",
     "transport_unknown", "cancelled_unknown", "error_unknown", "crash_unknown", "released_unsent"})
@@ -224,6 +233,11 @@ def _project(row, key, privacy, stream):
     except (TypeError, ValueError, RecursionError):
         raw = {}
         stream["malformed_fields"] += 1
+    # Closure observations are local-only. Even an older generic field name
+    # in these events must not silently widen the support-bundle payload.
+    if row["event_type"] in PALACE_LOCAL_ONLY_EVENTS:
+        privacy["omitted_fields"] += len(raw)
+        raw = {}
     for name, value in raw.items():
         if name in NUMERIC_FIELDS and type(value) in (int, float) and 0 <= value <= 10**12 and math.isfinite(value):
             fields[name] = value

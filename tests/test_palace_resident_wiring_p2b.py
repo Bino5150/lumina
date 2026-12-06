@@ -80,8 +80,18 @@ def _legacy(max_tokens=100000, inject_limit=75, pin_tag=None):
                                       pin_tag=pin_tag, return_meta=True)
 
 
-def _resident(max_tokens=100000, inject_limit=75, pin_tag=None):
-    return palace.build_resident_block(max_tokens=max_tokens, inject_limit=inject_limit, pin_tag=pin_tag)
+def _resident(max_tokens=100000, inject_limit=75, pin_tag=None, readback_available=True):
+    # readback_available=True: palace_recall is offered (the closure fallback
+    # renders legacy otherwise; see test_palace_reforge_closure_fallback.py).
+    return palace.build_resident_block(max_tokens=max_tokens, inject_limit=inject_limit, pin_tag=pin_tag,
+                                       readback_available=readback_available)
+
+
+def _owner_cm(readback=True):
+    from core.context import ContextManager
+    cm = ContextManager(owner=True)
+    cm.palace_readback_available = lambda: readback
+    return cm
 
 
 class _Turn:
@@ -153,20 +163,20 @@ def test_view_failure_falls_back_to_legacy_of_current_db(db, monkeypatch, capsys
 def test_context_manager_injects_resident_block_for_owner_only(db, monkeypatch):
     from core.context import ContextManager
     _seed_oversized()
-    owner = ContextManager(owner=True)._build_system_prompt(tool_budget=0)
+    owner = _owner_cm()._build_system_prompt(tool_budget=0)
     assert palace.RESIDENT_REF_HINT in owner and REF.search(owner)
     assert _shown(0) not in owner
     guest = ContextManager(owner=False)._build_system_prompt(tool_budget=0)
     assert "## Memory Palace" not in guest and "Kestrel" not in guest
     monkeypatch.setattr(config, "PALACE_RESIDENT_VIEW", False)
-    legacy = ContextManager(owner=True)._build_system_prompt(tool_budget=0)
+    legacy = _owner_cm()._build_system_prompt(tool_budget=0)
     assert _shown(0) in legacy and palace.RESIDENT_REF_HINT not in legacy
 
 
 def test_context_manager_reports_untrusted_like_legacy(db):
     from core.context import ContextManager
     _seed_oversized()
-    cm = ContextManager(owner=True)
+    cm = _owner_cm()
     cm._build_system_prompt(tool_budget=0)
     assert cm._untrusted_content_seen is True
 

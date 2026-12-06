@@ -121,6 +121,22 @@ def _emit(agent, event, admission, fields):
         pass
 
 
+def _palace_request_fields(agent, messages):
+    """Only borrow producer observations from the exact observed system render."""
+    try:
+        snapshot = getattr(getattr(agent, "ctx", None), "_component_measurement", None)
+        if not isinstance(snapshot, dict) or "palace" not in snapshot:
+            return {}
+        if (not messages or not isinstance(messages[0], dict)
+                or fingerprint(messages[0].get("content"), "rendered-system") != snapshot.get("revision")):
+            return {"projection_state": "unavailable", "invalidation_state": "unavailable"}
+        from core.palace_measurement import request_fields
+        return request_fields(snapshot["palace"]) or {
+            "projection_state": "unavailable", "invalidation_state": "unavailable"}
+    except Exception:
+        return {"projection_state": "unavailable", "invalidation_state": "unavailable"}
+
+
 def begin_request(agent, admission, messages, tools, *, phase):
     """Capture a request-local telemetry scope after admission, before send."""
     try:
@@ -152,6 +168,7 @@ def begin_request(agent, admission, messages, tools, *, phase):
             # A modified/gate-safe system must not borrow a stale component sum.
             if fingerprint(messages[0].get("content"), "rendered-system") == snapshot.get("revision"):
                 fields["components"] = snapshot["components"]
+        fields.update(_palace_request_fields(agent, messages))
         _emit(agent, "context.request", admission, fields)
     except Exception:
         pass
@@ -187,6 +204,7 @@ def observe_transport_payload(payload):
                       transport_json_bytes=len(json.dumps(payload, allow_nan=False).encode("utf-8")),
                       payload_fingerprint=fingerprint(payload, "transport"),
                       affinity_version=1 if "session_id" in payload else None)
+        fields.update(_palace_request_fields(agent, payload.get("messages", [])))
         _emit(agent, "context.request", admission, fields)
     except Exception:
         pass

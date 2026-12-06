@@ -2767,6 +2767,13 @@ class LuminaAgent:
         self._subagent_depth = depth
         self.ctx = ContextManager(owner=owner)
         self.registry = ToolRegistry()
+        # PALACE-REFORGE-01 closure: the Palace shows references only while THIS
+        # agent can read them back. Read-only probe of the registry's live
+        # disabled set (profiles, prefs, toggles), asked at every system-prompt
+        # build; it never enables a tool.
+        self.ctx.palace_readback_available = (
+            lambda registry=self.registry: "palace_recall" in registry.list_tools()
+            and registry.is_enabled("palace_recall"))
         self.channel_id = channel_id
         # AGENT-RUNAWAY-SUSPEND-01 -- the suspension scope this agent may open
         # a ROOT turn in when no token is handed to it or inherited. Only an

@@ -17,6 +17,7 @@ Layers:
   L3  unlimited — Full verbatim originals. Searched on demand via recall tool.
 """
 
+import collections
 import sqlite3
 import json
 import re
@@ -1316,6 +1317,26 @@ def build_context_block(max_tokens: int = 400, inject_limit: int = None, pin_tag
 RESIDENT_REF_HINT = ("(Lines in ⟨…⟩ stand in for older entries of a closet; "
                      "palace_recall with ref set to a palace:… reference reads that entry exactly.)")
 
+# context.assembly.v1.0.0 section 3: a write receipt states that the memory is
+# saved now and resident from the next turn.
+def resident_save_note(kind: str, layer: int) -> str:
+    """Receipt wording for a model write (context.assembly.v1.0.0 section 3:
+    "saved, resident from next turn"), true for the layer actually written.
+    Layer 2 entries CAN join the resident block, by the next root turn at the
+    latest (sooner on the legacy path), as budget and inject limit allow;
+    Layer 3 never does. palace_recall searches drawers, never Hall entries."""
+    if kind == "hall":
+        if layer >= 3:
+            return ("Saved at Layer 3: Layer 3 Hall entries are never part of the resident memory block, "
+                    "and palace_recall search does not cover Hall entries.")
+        return ("Saved: it can join the resident memory block by the next turn (newest Hall entries, as "
+                "the memory budget allows); palace_recall search does not cover Hall entries.")
+    if layer >= 3:
+        return ("Saved at Layer 3: searchable now with palace_recall; Layer 3 is never part of the "
+                "resident memory block.")
+    return ("Saved: searchable now; as a Layer 2 entry it can join the resident memory block by the "
+            "next turn, as the memory budget allows.")
+
 _resident_publisher = None
 _resident_publisher_lock = threading.Lock()
 
@@ -1348,14 +1369,132 @@ def _publication_boundary():
     return getattr(attribution, "root_turn_id", None) if attribution is not None else None
 
 
-def build_resident_block(max_tokens: int = 400, inject_limit: int = None, pin_tag: str = None):
+# Resident-block measurement (PALACE-REFORGE-01 closure, context.assembly
+# v1.0.0 sections 2-4). This module only PRODUCES the facts; recording,
+# fingerprinting and privacy classification belong to core.palace_measurement
+# (Context Efficiency lane). Observational only: every hook goes through
+# _observe(), which swallows every failure (a missing or broken observer is a
+# no-op) and never changes what is rendered, published, read back or
+# authorized. Counts are ESTIMATES, never provider-reported tokens: render
+# counts are "chars4" (characters // 4); a publication event's affected-suffix
+# estimate is UTF-8 bytes // 4 ("utf8_bytes4", computed in palace_view).
+# "unavailable" is never a measured zero. No memory text, reference, id or
+# exception message is passed.
+RESIDENT_ESTIMATOR = "chars4"
+_TELEMETRY_SCOPES_MAX = 16
+_resident_deferrals = collections.OrderedDict()  # scope -> root turn already reported deferred
+_resident_telemetry_lock = threading.Lock()
+
+
+def _observe(hook: str, *args, **kwargs) -> None:
+    try:
+        from core import palace_measurement
+        getattr(palace_measurement, hook)(*args, **kwargs)
+    except Exception:
+        pass
+
+
+def _first_deferral(scope, boundary) -> bool:
+    """True once per (scope, root turn): later deferrals in the same root are
+    the same fact and are not re-reported."""
+    with _resident_telemetry_lock:
+        if scope in _resident_deferrals and _resident_deferrals[scope] == boundary:
+            return False
+        _resident_deferrals[scope] = boundary
+        _resident_deferrals.move_to_end(scope)
+        while len(_resident_deferrals) > _TELEMETRY_SCOPES_MAX:
+            _resident_deferrals.popitem(last=False)
+        return True
+
+
+def _resident_report(*, render_reason, text, view=None) -> dict:
+    """Content-free facts about one render. Never raises."""
+    try:
+        from tools.palace_view import CLOSET_CAP_CHARS
+        derived = render_reason == "selected"
+        report = {
+            "mode": "derived" if derived else "legacy",
+            "render_reason": render_reason,
+            "estimator": RESIDENT_ESTIMATOR,
+            "resident_estimate_count": len(text or "") // 4,
+            "cap_chars": CLOSET_CAP_CHARS,
+            "capped_closet_count": None, "capped_closet_state": "unavailable",
+            "original_estimate_count": None, "capped_resident_estimate_count": None,
+            "original_estimate_state": "unavailable",
+            # The two comparison counts cover capped closets' payloads only
+            # (stored text vs rendered entry; no headers, separators or hint),
+            # never the whole block: they are not a whole-block saving.
+            "comparison_scope": "capped_closet_payloads",
+            "projection_state": "current" if derived else "legacy_no_manifest",
+            "projection_generation": view.generation_id if derived else None,
+        }
+        if derived:
+            counts = view.counts or {}
+            report.update(
+                capped_closet_count=int(counts.get("capped_closets", 0)), capped_closet_state="available",
+                original_estimate_count=int(counts.get("capped_original_chars", 0)) // 4,
+                capped_resident_estimate_count=int(counts.get("capped_resident_chars", 0)) // 4,
+                original_estimate_state="available")
+        return report
+    except Exception:
+        return {}
+
+
+def _deliver_report(report, out) -> None:
+    try:
+        if out is not None:
+            out.clear()
+            out.update(report)
+    except Exception:
+        pass
+    _observe("observe_render", dict(report))
+
+
+def _legacy_resident(reason, family, max_tokens, inject_limit, pin_tag, report):
+    """Every legacy exit of build_resident_block: the authoritative full-text
+    block of the current database. The family's cached derived views are
+    forgotten first (all budget variants), so a later return to the derived
+    view never re-hides what this block showed."""
+    try:
+        _resident_view_publisher().forget_family(family)
+    except Exception:
+        pass
+    block = build_context_block(max_tokens=max_tokens, inject_limit=inject_limit,
+                                pin_tag=pin_tag, return_meta=True)
+    _deliver_report(_resident_report(render_reason=reason, text=block[0]), report)
+    return block
+
+
+def build_resident_block(max_tokens: int = 400, inject_limit: int = None, pin_tag: str = None,
+                         readback_available: bool = None, report: dict = None):
     """Returns (block, any_untrusted), like build_context_block(return_meta=True).
 
     any_untrusted is the same closet/hall-level signal legacy reports for the
-    same selection; it only folds the soft provenance reminder on."""
+    same selection; it only folds the soft provenance reminder on.
+
+    readback_available: whether THIS agent can call palace_recall now, read by
+    the caller from its own tool registry at every build. The derived view's
+    references are shown only when it is exactly True; False or unknown (None)
+    gives the authoritative legacy block, so no reference is ever shown that the
+    agent cannot follow. Nothing here enables a tool. Late evaluation and
+    forget_family() belong together: evaluation at every build lets a profile
+    change flip the mode mid-session, and forgetting every cached budget
+    variant of this owner/pin view on every legacy render (_legacy_resident)
+    makes the return to derived a fresh publication, so no deferral can
+    re-hide an append the legacy block already showed.
+
+    report: optional dict, filled with the same content-free facts passed to
+    core.palace_measurement.observe_render; it never changes the block."""
+    family = ("owner", pin_tag)
+    scope = family + (max_tokens, inject_limit)
     if not getattr(config, "PALACE_RESIDENT_VIEW", True):
-        return build_context_block(max_tokens=max_tokens, inject_limit=inject_limit,
-                                   pin_tag=pin_tag, return_meta=True)
+        reason = "resident_disabled"
+    elif readback_available is not True:
+        reason = "recall_unavailable" if readback_available is False else "unknown"
+    else:
+        reason = None
+    if reason is not None:
+        return _legacy_resident(reason, family, max_tokens, inject_limit, pin_tag, report)
     try:
         from tools.palace_view import load_sources
         conn = get_db()
@@ -1363,25 +1502,32 @@ def build_resident_block(max_tokens: int = 400, inject_limit: int = None, pin_ta
             sources = load_sources(conn, pin_tag)
         finally:
             conn.close()
-        view, _event = _resident_view_publisher().get(
-            sources, scope=("owner", pin_tag, max_tokens, inject_limit),
-            root_turn_id=_publication_boundary(), max_tokens=max_tokens,
+        boundary = _publication_boundary()
+        view, event = _resident_view_publisher().get(
+            sources, scope=scope, root_turn_id=boundary, max_tokens=max_tokens,
             inject_limit=inject_limit)
         text = view.text
         if text and "palace:" in text:
             head, _, rest = text.partition("\n")
             text = f"{head}\n{RESIDENT_REF_HINT}\n{rest}"
-        return text, view.any_untrusted
     except Exception as e:
         print(f"[PALACE] resident view unavailable ({type(e).__name__}); legacy block used",
               flush=True)
-        return build_context_block(max_tokens=max_tokens, inject_limit=inject_limit,
-                                   pin_tag=pin_tag, return_meta=True)
+        return _legacy_resident("view_error", family, max_tokens, inject_limit, pin_tag, report)
+    _deliver_report(_resident_report(render_reason="selected", text=text, view=view), report)
+    if event and (event.get("kind") != "deferred" or _first_deferral(scope, boundary)):
+        _observe("observe_publication", dict(event))
+    return text, view.any_untrusted
 
 
 # ── Recall (L3 search) ─────────────────────────────────────────────────────────
 
 _UNSET = object()   # "argument not given" (distinct from an explicit, invalid None)
+
+
+def _note_readback(rb) -> None:
+    """Hand one readback outcome to the observer: fixed status and kind only."""
+    _observe("observe_readback", status=getattr(rb, "status", None), kind=getattr(rb, "kind", None))
 
 
 def palace_recall(query: str = None, wing: str = None, limit: int = _UNSET,
@@ -1401,8 +1547,10 @@ def palace_recall(query: str = None, wing: str = None, limit: int = _UNSET,
         if ref is not None:
             if wing is not None or limit is not _UNSET:
                 raise ss.SearchInputError("wing and limit narrow a search; they do not apply to ref.")
-            from tools.palace_readback import palace_readback
-            return palace_readback(ref, 0 if offset is _UNSET else offset)
+            from tools.palace_readback import read_ref
+            rb = read_ref(ref, 0 if offset is _UNSET else offset)
+            _note_readback(rb)
+            return rb.rendered
         if offset is not _UNSET:
             raise ss.SearchInputError("offset applies only to ref.")
         limit = 5 if limit is _UNSET else limit
@@ -1604,14 +1752,16 @@ def _palace_remember_tool(content, wing="sessions", room="general", layer=2, tag
     r = palace_store(content, wing, room, write_layer, tags, untrusted=True)
     note = _stage_privileged_request("drawer", r["drawer_id"], requested)
     return (f"Stored in {wing}/{room} (L{write_layer}){warning}.{note} "
-            f"Compressed: {r['compressed']} | Saved ~{r['tokens_saved']} tokens.")
+            f"Compressed: {r['compressed']} | Saved ~{r['tokens_saved']} tokens. "
+            f"{resident_save_note('drawer', write_layer)}")
 
 
 def _palace_hall_tool(content, hall="facts", layer=2) -> str:
     write_layer, requested, warning = _admit_model_layer(layer)
     hall_id = palace_store_hall(content, hall, write_layer, untrusted=True)
     note = _stage_privileged_request("hall", hall_id, requested)
-    return f"Hall entry stored: {hall}/#{hall_id} (L{write_layer}){warning}.{note}"
+    return f"Hall entry stored: {hall}/#{hall_id} (L{write_layer}){warning}.{note} " \
+           f"{resident_save_note('hall', write_layer)}"
 
 
 # ── Tool Registration ──────────────────────────────────────────────────────────

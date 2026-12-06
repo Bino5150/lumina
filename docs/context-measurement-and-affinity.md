@@ -12,8 +12,46 @@ conservative reservation basis, and provider-reported usage. JSON-body size
 excludes HTTP headers and does not establish the provider's token count or
 chat-template prefix. A render fingerprint establishes byte equality inside
 one process namespace; it does not establish source freshness, authorization
-or provider cache reuse. The Palace component is labeled `legacy_no_manifest`:
-the resident view's projection fields are not linked into these measurements.
+or provider cache reuse. When a Palace producer report is linked to the exact
+observed system render, `context.request` includes its projection state and
+a process-keyed generation fingerprint. The fingerprint joins the producer's
+publication observation; it grants no permission or cache-reuse eligibility.
+An unmatched or incomplete producer link is `unavailable`. Legacy rendering is
+`legacy_no_manifest`; paths without a producer report retain the earlier C0
+absence behavior. Native usage and reservation accounting are unchanged.
+
+The local Recorder also observes three bounded Palace events:
+
+- `palace.render`: selected legacy/derived mode, fixed fallback reason, the
+  final Palace block's `chars4` estimate (Unicode character count divided by
+  four, including its readback hint), the configured cap and capped-closet
+  count. Capped counts are unavailable on the legacy path.
+- `palace.publication`: the producer's publication or deferral reason,
+  immediate flag and available generation fingerprints. A changed-prefix
+  proxy carries UTF-8 byte offsets and affected byte counts; its token estimate
+  uses `utf8_bytes4`, not provider tokens. Missing measurements are unavailable,
+  never measured zeros. Unchanged views do not invent invalidation events.
+- `palace.readback`: a fixed resolution outcome and target-kind category.
+  References, record identities, recalled passages and exception messages are
+  excluded.
+
+Optional original/derived comparisons cover **capped closet payloads only**:
+each count is the sum of that set's source or rendered payload characters,
+divided by four. They exclude whole-block headers, separators and hints.
+They must not be subtracted from the whole-block resident estimate as alleged
+savings. The producer uses already available text; telemetry never rebuilds
+legacy memory or reads the database for a comparison. Estimates do not establish
+provider cache behavior, billed tokens or memory quality.
+
+Observers require existing execution attribution and never create it. They do
+not open the Recorder for an unattributed GUI meter/standalone inspection. All
+hooks are nonthrowing and feed only observations, never prompts, authorization,
+rendering decisions, admission or completion. Detailed Palace event payloads
+and the additive `palace_*` request fields are local-only. Support exports
+classify the event names but omit every new Palace event payload, including
+fields whose names overlap older generic fields; existing export allowlists
+remain unchanged. Projection availability labels added for local C0 joins are
+classified separately and do not become authorized support-export values.
 
 `context.usage` joins the existing dispatch receipt and records adapter-normalized
 input, cache reads/writes, output and the reasoning subset before Pulse parses

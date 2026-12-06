@@ -65,12 +65,18 @@ terms), and the oldest as one range reference. Everything shown is stored text,
 in order; a lead is left out when the hidden rest of an entry, or a newer
 hidden entry, carries negation, correction or uncertainty wording. The
 references (`palace:drawer/<id>`, `palace:closet/<id>#<i>~<digest>`) read
-back exactly with `palace_recall` (below); if a tool profile disables
-`palace_recall`, they can't be followed in that session. A memory saved
-during a turn is stored and searchable at once and joins this block at the
-next turn you start (an automatic recovery continuation of the same turn
-does not count); withholding, edits, promotions and any other change take
-effect before the next model call. Other sessions (guests, external channels) get
+back exactly with `palace_recall` (below). The shortened block is used only
+while `palace_recall` is available to Lumina in that session: if a tool
+profile or the tool toggle turns it off, the block is the earlier full-text
+one with no references, and the shortened block comes back at the next
+system-prompt build after the tool is on again. Nothing here turns a tool on.
+A Layer 2 memory saved during a turn is stored and searchable at once and
+can join this block by the next turn you start (an automatic recovery
+continuation of the same turn does not count), as the budget allows. The save
+receipt states this for the layer actually written: Layer 3 never joins the
+block, and Hall entries are not covered by `palace_recall` search.
+Withholding, edits, promotions and any other change take effect before the
+next model call. Other sessions (guests, external channels) get
 no Palace block. `PALACE_RESIDENT_VIEW = False` in `config.py` restores the
 earlier full-text block.
 

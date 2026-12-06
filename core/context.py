@@ -99,6 +99,11 @@ class ContextManager:
         self._ephemeral_reference_messages = []  # GATLING-TRIGGER-GUARD-01 -- see push_ephemeral_assistant_reference()
         self._untrusted_content_seen = False  # sticky once True — stays for the rest of the session
         self.owner = owner  # gates passive context injection below — see _build_system_prompt()
+        # PALACE-REFORGE-01 closure: zero-argument callable set by the owning
+        # agent, answering "can THIS agent call palace_recall right now?" from
+        # its live tool registry. Unset or failing = unknown, and the Palace
+        # then renders its authoritative legacy block (no unfollowable refs).
+        self.palace_readback_available = None
         self._pending_compaction = []   # messages captured off the trim loop, awaiting summarization
         self._compacting = False        # prevents overlapping background compaction jobs
         self._last_usage_snapshot = None  # last request-shaped accounting for the operator UI
@@ -208,6 +213,16 @@ class ContextManager:
         })
         self._last_usage_snapshot = None
 
+    def _palace_readback_state(self):
+        """True/False from the owning agent's probe; None when unknown."""
+        probe = self.palace_readback_available
+        if not callable(probe):
+            return None
+        try:
+            return probe() is True
+        except Exception:
+            return None
+
     def _build_system_prompt(self, tool_budget: int = 0, chat_id: int = None) -> str:
         """
         Assemble the full system prompt.
@@ -239,6 +254,7 @@ class ContextManager:
         """
         palace_block = ""
         palace_had_untrusted = False
+        palace_report = None
         if self.owner:
             try:
                 from tools.palace import build_resident_block, estimate_tokens
@@ -246,10 +262,13 @@ class ContextManager:
                 base_tokens = estimate_tokens(self.system_prompt)
                 reserved = config.RESPONSE_RESERVE_TOKENS
                 palace_budget = max(100, config.MAX_CONTEXT_TOKENS - base_tokens - tool_budget - reserved)
+                palace_report = {}
                 palace_block, palace_had_untrusted = build_resident_block(
                     max_tokens=palace_budget,
                     inject_limit=config.MEMORY_INJECT_LIMIT,
                     pin_tag=f"session:{chat_id}" if chat_id else None,
+                    readback_available=self._palace_readback_state(),
+                    report=palace_report,
                 )
             except Exception as e:
                 print(f"[PALACE] injection failed: {e}", flush=True)
@@ -351,6 +370,10 @@ class ContextManager:
                 "revision": fingerprint(rendered, "rendered-system"),
                 "components": component_manifest(components),
             }
+            if palace_report:
+                # Palace producer facts for THIS render (content-free); C0
+                # joins them only under the same rendered-system revision.
+                self._component_measurement["palace"] = dict(palace_report)
         except Exception:
             pass  # Observability never refuses a valid context build.
         return rendered

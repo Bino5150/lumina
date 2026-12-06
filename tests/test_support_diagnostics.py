@@ -551,7 +551,8 @@ def test_vocabulary_covers_shipped_emitter_literals():
     assert events, "Shipped emitter discovery must not be empty"
     assert events <= sd.EVENT_TYPES, f"Unclassified shipped events: {sorted(events - sd.EVENT_TYPES)}"
     for field, emitted in values.items():
-        assert emitted <= sd.ENUM_FIELDS[field], f"Unclassified {field}: {sorted(emitted - sd.ENUM_FIELDS[field])}"
+        classified = sd.ENUM_FIELDS[field] | sd.LOCAL_ENUM_FIELDS.get(field, frozenset())
+        assert emitted <= classified, f"Unclassified {field}: {sorted(emitted - classified)}"
 
 
 def test_c0_unclassified_event_mutant_is_rejected(monkeypatch):
