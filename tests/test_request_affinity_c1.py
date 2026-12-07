@@ -10,6 +10,7 @@ from core.backends.openrouter import OpenRouterBackend
 
 @pytest.fixture
 def scoped(monkeypatch):
+    monkeypatch.setattr(config, "OPENROUTER_SESSION_AFFINITY_ENABLED", True)
     monkeypatch.setattr(suspension_runtime, "soul_id", lambda root: "synthetic-soul")
     monkeypatch.setattr(suspension_runtime, "runtime_id", lambda: "synthetic-runtime")
     monkeypatch.setattr(turn_recovery, "capture_authority", lambda c, i: (("grant", False),))

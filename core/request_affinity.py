@@ -59,7 +59,10 @@ def foreground(agent, *, chat_id, source):
 
 
 def session_id(backend):
-    """Return opaque key only for the documented canonical OpenRouter endpoint."""
+    """Return a hint only after explicit opt-in, on canonical OpenRouter."""
+    import config
+    if getattr(config, "OPENROUTER_SESSION_AFFINITY_ENABLED", False) is not True:
+        return None
     scope = _SCOPE.get()
     if scope is None or getattr(backend, "name", None) != "openrouter":
         return None

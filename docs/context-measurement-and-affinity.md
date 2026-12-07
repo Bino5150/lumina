@@ -78,6 +78,31 @@ component structures and request fingerprints are omitted. See
 
 ## OpenRouter routing hints
 
+Session affinity is **OFF by default**, independently of Palace rendering and
+context measurements. In **Settings → General**, the owner can select
+**Enable OpenRouter session affinity**, then **Save All Settings**. A successful
+save applies to subsequent requests on existing backends; no restart is needed.
+Already dispatched requests are unaffected. A failed preferences save leaves
+the previous affinity setting active. Backend-apply failure after a successful
+save does not undo the saved affinity choice.
+
+The preference is `openrouter_session_affinity_enabled` in `prefs.json`.
+Only the JSON boolean `true` enables hints. Missing preferences, including on
+fresh installs and upgrades, default to OFF; invalid values are OFF and produce
+a fixed diagnostic without printing the value. Restart preserves an explicitly
+saved choice; selecting a backend, model or tool profile does not enable it.
+With the preference OFF, neither streaming nor non-streaming requests send a
+C1 `session_id`, including utility and independent execution.
+
+Verified Agent Backup and restore classify this preference as owner activation
+state and omit it through the existing reviewed-key filter. A restored installation starts OFF and needs
+its own explicit owner selection. They never archive the in-memory hint map.
+Provider-retention verification and separately authorized controlled measurement
+remain prerequisites for production activation; landing this switch does not
+activate affinity.
+
+When explicitly enabled, the existing behavior is retained:
+
 For compatible authenticated owner conversations, Lumina sends OpenRouter an
 opaque `session_id` shared across WORK, completion gates, final streaming and
 native same-turn recovery. It contains no names, local identifiers, credentials

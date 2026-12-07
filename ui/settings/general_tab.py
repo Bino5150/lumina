@@ -110,6 +110,19 @@ class GeneralTab(QWidget):
         backend_row.addWidget(self.url_widget, 3)
         layout.addLayout(backend_row)
 
+        self.affinity_enabled_cb = QCheckBox("Enable OpenRouter session affinity")
+        self.affinity_enabled_cb.setChecked(
+            getattr(config, "OPENROUTER_SESSION_AFFINITY_ENABLED", False) is True)
+        self.affinity_enabled_cb.setEnabled(getattr(self.agent, "owner", None) is True)
+        self.affinity_enabled_cb.setToolTip(
+            "Off by default. Sends opaque routing hints only to canonical OpenRouter. "
+            "Save All Settings applies to subsequent requests; no restart needed. "
+            "Verify provider retention before enabling. Restored backups do not enable it.")
+        layout.addWidget(self.affinity_enabled_cb)
+        layout.addWidget(self._wlbl(
+            "OpenRouter session affinity is off by default. After Save All Settings, "
+            "the choice applies to subsequent requests without a restart."))
+
         # ── Model Name / API Key row — shared between "custom" and
         # "omniroute", since both are freeform OpenAI-compatible endpoints.
         # Kept as two independently-configured backend slots (own model,
@@ -998,6 +1011,8 @@ class GeneralTab(QWidget):
         prefs["dream_sweep_enabled"] = config.DREAM_SWEEP_ENABLED
         prefs["dream_idle_minutes"] = config.DREAM_IDLE_MINUTES
         prefs["show_think_blocks"] = config.SHOW_THINK_BLOCKS
+        if getattr(self.agent, "owner", None) is True:
+            prefs["openrouter_session_affinity_enabled"] = self.affinity_enabled_cb.isChecked()
         prefs["system_prompt"] = config.SYSTEM_PROMPT
         backend_context = prefs.get("backend_context", {})
         backend_context[config.LLM_BACKEND] = {
@@ -1125,6 +1140,11 @@ class GeneralTab(QWidget):
                 msg = "Settings were not fully saved; live values may remain changed until restart."
             self.status_lbl.setText(msg)
             return
+
+        # Affinity opt-in becomes live only after a successful durable save.
+        # Every request reads this flag, including existing backend instances.
+        if getattr(self.agent, "owner", None) is True:
+            config.OPENROUTER_SESSION_AFFINITY_ENABLED = prefs["openrouter_session_affinity_enabled"]
 
         # Prefs (including every pending reasoning-effort edit above) are
         # now durably saved -- clear the in-session draft overlay, since

@@ -434,7 +434,10 @@ def test_missing_usage_never_fabricates_zero_or_partial_total(tmp_path):
     assert "total_count" not in fields
 
 
-def test_c1_actual_turn_keeps_affinity_through_work_gate_and_final(tmp_path, monkeypatch):
+@pytest.mark.parametrize("affinity_enabled", [False, True])
+def test_c1_actual_turn_keeps_affinity_through_work_gate_and_final(tmp_path, monkeypatch, affinity_enabled):
+    import config
+    monkeypatch.setattr(config, "OPENROUTER_SESSION_AFFINITY_ENABLED", affinity_enabled)
     from core import request_affinity as affinity, suspension_runtime, turn_recovery
     monkeypatch.setattr(suspension_runtime, "soul_id", lambda root: "synthetic-soul")
     monkeypatch.setattr(suspension_runtime, "runtime_id", lambda: "synthetic-runtime")
@@ -459,7 +462,11 @@ def test_c1_actual_turn_keeps_affinity_through_work_gate_and_final(tmp_path, mon
     llm.chat, llm.chat_stream = capture_chat, capture_stream
     agent, callbacks = _agent_for_telemetry(llm, tmp_path)
     assert LuminaAgent.chat(agent, "synthetic task", chat_id=1) == "synthetic final"
-    assert len(seen) == 4 and len(set(seen)) == 1 and seen[0].startswith("lc1_")
+    assert len(seen) == 4
+    if affinity_enabled:
+        assert len(set(seen)) == 1 and seen[0].startswith("lc1_")
+    else:
+        assert seen == [None] * 4
     assert affinity._SCOPE.get() is None
     conn = sqlite3.connect(agent.flight_recorder.db_path)
     phases = [json.loads(row[0])["phase"] for row in conn.execute(

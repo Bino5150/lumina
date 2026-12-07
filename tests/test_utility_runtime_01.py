@@ -219,11 +219,14 @@ def test_openai_utility_wire_payload_is_exactly_provider_valid(monkeypatch):
     }
 
 
-def test_openrouter_utility_wire_payload_is_provider_valid(monkeypatch):
+@pytest.mark.parametrize("affinity_enabled", [False, True])
+def test_openrouter_utility_wire_payload_is_provider_valid(monkeypatch, affinity_enabled):
     """OpenRouter sits on the same OpenAI-compatible transport family as
     OpenAI for this contract: no local-only fields, OpenAI-shaped output
     budget. (Its reasoning-capability translation is separately owned and
     never fires on utility calls — complete_utility passes no effort.)"""
+    import config
+    monkeypatch.setattr(config, "OPENROUTER_SESSION_AFFINITY_ENABLED", affinity_enabled)
     _mock_empty_discovery(monkeypatch)
     payloads = _capture_posts(monkeypatch, body=_utility_body())
     backend = OpenRouterBackend(api_key="test-key")
@@ -232,11 +235,14 @@ def test_openrouter_utility_wire_payload_is_provider_valid(monkeypatch):
     result = backend.complete_utility("name this chat", prefill="TITLE:", max_tokens=30)
 
     assert result == "Neon Skyline"
-    # C1 isolates this utility request with OpenRouter's supported opaque hint.
+    # C1 isolates utilities only after explicit opt-in; OFF preserves payloads.
     payload = dict(payloads[0])
-    hint = payload.pop("session_id")
-    assert hint.startswith("lc1i_") and len(hint) == 69
-    assert set(hint[5:]) <= set("0123456789abcdef")
+    if affinity_enabled:
+        hint = payload.pop("session_id")
+        assert hint.startswith("lc1i_") and len(hint) == 69
+        assert set(hint[5:]) <= set("0123456789abcdef")
+    else:
+        assert "session_id" not in payload
     assert payload == {
         "model": "meta-llama/llama-3.1-8b-instruct:free",
         "messages": [

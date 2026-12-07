@@ -202,7 +202,11 @@ _SECRET_JOINED = ("apikey", "accesstoken", "refreshtoken", "authtoken", "idtoken
                   "clientsecret", "secretkey", "password", "passwd")
 _SECRET_VALUE = re.compile(r"(?i)^(?:bearer\s+\S|sk-|sk_|rk_|pk_live_|xox[abpr]-|ghp_|gho_|github_pat_"
                            r"|aiza|glpat-|hf_|eyj[a-z0-9_-]{8,}\.)")
+# C1 affinity is an owner activation choice, like Telegram remote access:
+# explicitly classify it as authority state omitted on export AND restore.
+# Do not carry a source installation's opt-in into a recovered installation.
 _DROP_PREFS = frozenset({
+    "openrouter_session_affinity_enabled",
     "pin_hash", "pin_salt", "telegram_remote_access",
     "telegram_remote_access_on_since", "telegram_remote_access_off_reason",
     "telegram_owner_chat_id", "telegram_chat_id", "owner_chat_id",

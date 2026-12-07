@@ -22,6 +22,15 @@ Settings is a tabbed panel (`ui/settings/panel.py`). Current tabs, in order:
 Voice/STT/Vision/Image-Gen and hasn't been renamed yet. Functionally it's
 one tab.)
 
+## OpenRouter session affinity
+
+**Settings → General → Enable OpenRouter session affinity** is an owner control
+that defaults to OFF. **Save All Settings** applies the saved choice to subsequent
+requests without a restart. Missing or invalid preferences stay OFF. Backend,
+model and tool-profile selection do not activate it. Restored Agent Backups do
+not transfer activation. Verify provider retention before enabling it; see
+[session affinity](context-measurement-and-affinity.md#openrouter-routing-hints).
+
 ## Agent rounds and tool-call limits
 
 Four controls in **Settings → General** bound how much tool work one turn

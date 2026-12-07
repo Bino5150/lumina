@@ -219,6 +219,16 @@ NO_PROGRESS_WRITE_TRIP      = _p.get("no_progress_write_trip", 5)
 # by core/backends/openrouter.py, which refuses to send rather than silently
 # drop a malformed value. Restart to apply.
 BACKEND_PROVIDER_ROUTING    = _p.get("backend_provider_routing", {})
+# C1 activation is independent of Palace and provider routing. Only the JSON
+# boolean true opts in; missing/invalid values remain OFF on upgrade/restart.
+# General Settings applies a successful owner save to subsequent requests.
+_affinity_pref = _p.get("openrouter_session_affinity_enabled", False)
+OPENROUTER_SESSION_AFFINITY_ENABLED = _affinity_pref is True
+if type(_affinity_pref) is not bool:
+    import logging as _affinity_logging
+    _affinity_logging.getLogger(__name__).warning(
+        "Invalid openrouter_session_affinity_enabled preference; session affinity is OFF.")
+del _affinity_pref
 
 # S41 fix: cloud API keys/models saved via Settings UI used to only live in
 # the running config module (setattr in ui/settings.py._save()) and silently

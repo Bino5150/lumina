@@ -130,7 +130,10 @@ def test_real_context_render_component_sum_and_no_private_content(monkeypatch, t
     assert messages[0]["role"] == "system"
 
 
-def test_actual_agent_request_usage_receipt_join_and_scope_cleanup(monkeypatch, tmp_path):
+@pytest.mark.parametrize("affinity_enabled", [False, True])
+def test_actual_agent_request_usage_receipt_join_and_scope_cleanup(monkeypatch, tmp_path, affinity_enabled):
+    import config
+    monkeypatch.setattr(config, "OPENROUTER_SESSION_AFFINITY_ENABLED", affinity_enabled)
     import requests, sqlite3
     from types import SimpleNamespace
     from core.agent import _provider_chat_or_error
@@ -179,7 +182,10 @@ def test_actual_agent_request_usage_receipt_join_and_scope_cleanup(monkeypatch, 
     assert usage_seen[1]["native_cache_read_state"] == "reported"
     assert usage_seen[1]["native_cache_read_count"] == 0
     assert all(f["dispatch_id"] in {u["dispatch_id"] for u in usage_seen} for f in requests_seen)
-    assert posts[0]["session_id"] == posts[1]["session_id"]
+    if affinity_enabled:
+        assert posts[0]["session_id"] == posts[1]["session_id"]
+    else:
+        assert all("session_id" not in post for post in posts)
     assert "synthetic task" not in json.dumps(events)
 
 

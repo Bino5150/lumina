@@ -1163,8 +1163,10 @@ def test_the_holder_refuses_an_unreadable_tool_list_after_consuming_the_offer():
     assert outcome == TR.Refusal(TR.AUTHORITY_UNREADABLE) and holder.current(CHAT) is None
 
 
-def test_c1_native_recovery_preserves_foreground_affinity_without_replay(monkeypatch):
+@pytest.mark.parametrize("affinity_enabled", [False, True])
+def test_c1_native_recovery_preserves_foreground_affinity_without_replay(monkeypatch, affinity_enabled):
     """The actual turn wrapper carries one compatible hint across recovery WORK/gate."""
+    monkeypatch.setattr(config, "OPENROUTER_SESSION_AFFINITY_ENABLED", affinity_enabled)
     from core import request_affinity as affinity
     monkeypatch.setattr(R, "soul_id", lambda root: "synthetic-soul")
     monkeypatch.setattr(R, "runtime_id", lambda: "synthetic-runtime")
@@ -1186,6 +1188,10 @@ def test_c1_native_recovery_preserves_foreground_affinity_without_replay(monkeyp
     assert is_error_response(_turn(fake))
     assert affinity._SCOPE.get() is None
     assert _resume(fake, *_done("recovered")) == "recovered"
-    assert len(seen) == 3 and len(set(seen)) == 1 and seen[0].startswith("lc1_")
+    assert len(seen) == 3
+    if affinity_enabled:
+        assert len(set(seen)) == 1 and seen[0].startswith("lc1_")
+    else:
+        assert seen == [None] * 3
     assert affinity._SCOPE.get() is None
     assert executed == [] and len(_users(fake)) == 1
