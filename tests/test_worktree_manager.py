@@ -303,11 +303,15 @@ def test_creation_uses_internal_managed_argv_and_runs_normal_hook(tmp_path, monk
 
 
 @pytest.mark.parametrize(
-    ("mode", "expected_status"),
-    (("timeout", "timed_out"), ("cancel", "cancelled")),
+    ("mode", "expected_status", "expect_partial"),
+    (
+        ("timeout", "timed_out", True),
+        ("cancel", "cancelled", False),
+        ("cancel_after_checkout", "cancelled", True),
+    ),
 )
 def test_timeout_and_cancellation_reobserve_partial_git_reality(
-    tmp_path, mode, expected_status,
+    tmp_path, monkeypatch, mode, expected_status, expect_partial,
 ):
     repo = _repo(tmp_path / "repo")
     marker = tmp_path / "hook-started"
@@ -317,9 +321,27 @@ def test_timeout_and_cancellation_reobserve_partial_git_reality(
         f"Path({str(marker)!r}).write_text('started', encoding='utf-8'); time.sleep(30)",
     )
     cancel_event = threading.Event()
-    if mode == "cancel":
+    if mode.startswith("cancel"):
         cancel_event.set()
 
+    real_launch = process_manager.launch_argv
+
+    def controlled_launch(argv, **kwargs):
+        assert argv[:4] == ["git", "worktree", "add", "-b"]
+        if mode == "cancel":
+            # Keep the real managed lifecycle, but prevent Git creation from
+            # racing cancellation. This blocking stand-in cannot create a tree.
+            return real_launch(
+                [sys.executable, "-u", "-c", "import time; time.sleep(30)"],
+                **kwargs,
+            )
+        process_id = real_launch(argv, **kwargs)
+        # Git must reach its blocking hook before timeout/cancellation is
+        # observed. A pre-set event alone does not determine who wins that race.
+        assert wait_for_path(marker), "Git did not reach the post-checkout hook"
+        return process_id
+
+    monkeypatch.setattr(wm.process_manager, "launch_argv", controlled_launch)
     result = wm.create_worktree(
         str(repo), "HEAD", timeout=0.1 if mode == "timeout" else 30,
         cancel_event=cancel_event,
@@ -328,14 +350,19 @@ def test_timeout_and_cancellation_reobserve_partial_git_reality(
     assert result.status == expected_status
     assert result.handle is None
     assert result.ledger_error is None
-    if mode == "timeout":
-        assert result.target_exists is True
+    assert result.target_exists is expect_partial
+    if expect_partial:
+        assert marker.is_file()
+        assert Path(result.target_path).is_dir()
         assert result.ledger_entry is not None
+        assert result.ledger_entry.canonical_path == os.path.realpath(result.target_path)
+        assert result.ledger_entry.head == result.resolved_base_commit
+        assert result.ledger_entry.branch == f"refs/heads/{result.branch}"
     else:
-        # A pre-set cancellation may win before Git creates anything.  The
-        # truthful observation is absence, not an invented partial target.
-        assert result.target_exists is False
+        assert not marker.exists()
+        assert not os.path.lexists(result.target_path)
         assert result.ledger_entry is None
+        assert _git(repo, "branch", "--list", result.branch).stdout == ""
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group topology proof")
