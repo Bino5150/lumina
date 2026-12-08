@@ -1311,7 +1311,7 @@ class LuminaWindow(QMainWindow):
         credit2.setStyleSheet(f"color:{COLORS['text_dim']};font-size:10px;background:transparent;")
         layout.addWidget(credit2)
 
-        ver = QLabel("v0.3.6-beta.3")
+        ver = QLabel("v0.3.9-beta.3")
         ver.setAlignment(Qt.AlignCenter)
         ver.setStyleSheet(f"color:{COLORS['text_dim']};font-size:13px;background:transparent;")
         layout.addWidget(ver)

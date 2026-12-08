@@ -5,7 +5,7 @@
     "assets/avatars/Neon Hooded Cyberpunk Vigilante.png": "56fb358a6fd164d0895074bcd6591ba8c21b7ee90b7acd6241a5f9d61f7b8921",
     "assets/voices/lumina.wav": "844811b3eb4de96e2e8e6ed073cc076f7e8103d5ac27d98148e35d034295ebb2",
     "personas/discord_template.json": "f573f7444c2ae2ea3281d46d30abdba66da78eb5103285e407a96135f28b86dd",
-    "personas/lumina.json": "80024438bdf6cbb4725ac9ff483837606a5495669f0482e1b32e373d17099d7c",
+    "personas/lumina.json": "f8e5937c3492f9b6575d0a4a2f8e7e254d8fffadf8a9e8ec169eff2f06dde27d",
     "personas/mara_voss.json": "2bed07fda290332a6e9c5a0c74b5e075851a228f7e2a6594b4a18c0ec1529202",
     "personas/mr_robot.json": "b85893b0c81754d43bf4896ea9b20c39f9700347bc0588942c2d6e651c70e4b9",
     "projects/projectlist.md": "164b98aaaa42764b0a0a77ab73de099503999868ccee1fa28effad2d3766b569",
@@ -26,7 +26,7 @@
     "major": 1,
     "minor": 0
   },
-  "git_commit": "ee40259c980d3c6fcca56fc2f27dcefd3814c178",
+  "git_commit": "3bcbbfcd625108a47f4847aef59e6b1da02f771a",
   "hash_algorithm": "sha256",
-  "lumina_version": "0.3.6-beta.3"
+  "lumina_version": "0.3.9-beta.3"
 }
