@@ -77,6 +77,21 @@ def package_submission(content, pending_text_attachments):
     return content, attachments_for_chat, attachment_markers
 
 
+def stage_wire_prime_attachment(item, pending_text_attachments, preview) -> bool:
+    """Stage peer data on an owner click. Never submit a turn or alter text.
+
+    Returns whether a new attachment was staged; repeated clicks are harmless.
+    This seam runs in the blocking Qt-free gate as well as the GUI companion.
+    """
+    from comms.wire_prime_intake import review_attachment
+    label, body = review_attachment(item)
+    if any(name == label for name, _ in pending_text_attachments):
+        return False
+    pending_text_attachments.append((label, body))
+    preview(label)
+    return True
+
+
 def chat_accepts(agent, param: str) -> bool:
     """Whether agent.chat() takes `param` (or **kwargs). Lightweight GUI-test
     agent stubs predate cancel_event, reasoning_effort, attachments and

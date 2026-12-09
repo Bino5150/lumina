@@ -912,7 +912,7 @@ def _window_ns():
     panel.set_connection_state = panel.states.append
     panel.set_lock_reason = panel.reasons.append
     ns = SimpleNamespace(_wire_listener=None, _wire_autonomy=None, wire_panel=panel,
-                         _wire_agent_busy=lambda: False)
+                         _wire_agent_busy=lambda: False, _wire_prime_store=object())
     ns._wire_seat_allowed = lambda: mw.LuminaWindow._wire_seat_allowed(ns)
     return mw, ns
 
@@ -939,7 +939,10 @@ def test_start_functions_proceed_on_a_native_root(tmp_path, monkeypatch, qapp):
     class Built(Exception):
         pass
 
+    calls = []
+
     def stop(*a, **k):
+        calls.append(k)
         raise Built
 
     monkeypatch.setattr(mw, "WireWakeListener", stop)
@@ -948,6 +951,7 @@ def test_start_functions_proceed_on_a_native_root(tmp_path, monkeypatch, qapp):
         mw.LuminaWindow._start_wire_listener(ns)
     with pytest.raises(Built):
         mw.LuminaWindow._start_wire_autonomy(ns, fresh=True)
+    assert calls[1]["intake_store"] is ns._wire_prime_store
 
 
 def test_every_wire_start_path_goes_through_the_gated_start_functions():

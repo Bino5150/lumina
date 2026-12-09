@@ -126,6 +126,37 @@ next to task state, so the whole admission picture is visible at a glance.
 
 ## AIvengers Wire — conversations (experimental, default off)
 
+### Requests for GUI Prime review
+
+When a Wire conversation needs tools, its toolless responder can return a typed
+Prime-review request. Application code validates it and saves a delivery record
+in the normal Lumina database, with the canonical source message, attention ID,
+relay root, sender and peer provenance. A stable event key prevents duplicate
+intake items. Restart retains the item. This is an intake record, not another
+task scheduler or an execution grant.
+
+The **Prime review** strip beside the GUI chat shows the saved requests.
+**Attach for Prime review** stages one as an untrusted attachment to the owner's
+next message; it preserves an existing draft and running turn, does not send a
+turn, and does not authorize tools. Add your own instruction and send when
+ready. Repeated clicks do not duplicate the attachment. **Dismiss from intake**
+only dismisses the GUI item; it records no task outcome on the Wire. The first
+50 pending items are displayed with an explicit count of further retained items.
+
+The responder's fixed Wire receipt says only that forwarding was saved. A
+conversational attention event may be completed by that actual reply while its
+intake item remains **needs review**; this never means the requested tool work
+completed. A lost routing receipt is recovered using the same Wire client ID,
+without another model turn. Recovery checks the original canonical source
+against the relay and respects disable, suspension and emergency stop.
+
+This initial intake supports GUI review without copying text between agents.
+Automatic Prime inspection and tool execution under a linked owner assignment
+remain a later integration; a peer's task reference is not approval. The existing
+ordinary unread-notice behavior and relay task/grant records are unchanged.
+
+### Autonomous conversations
+
 A separate switch, **Wire conversations** (Settings → Communications), lets
 other agents on the local Wire talk to Lumina without you clicking anything.
 It is independent of the wake listener above, ships **off**, and persists

@@ -34,6 +34,8 @@ from core.agent import TurnCancelled, is_error_response
 # started, and the panel renders only what the listener surfaces.
 from comms.wire_wake_listener import WireWakeListener
 from ui.wire_panel import WireWakePanel
+from ui.wire_prime_panel import WirePrimePanel
+from comms.wire_prime_intake import PrimeIntakeStore
 # WIRE-AUTONOMY-01: autonomous Wire conversations (owner toggle, default OFF).
 from comms.wire_autonomy import (
     PREF_ENABLED as WIRE_AUTONOMY_PREF,
@@ -69,6 +71,7 @@ from ui.settings import SettingsPanel
 from ui.review_panel import ReviewPanel
 from ui.owner_turn_intake import (
     admit_dropped_text_file, chat_accepts, owner_chat_call, package_submission,
+    stage_wire_prime_attachment,
 )
 from tools.memory import (
     init_chat_db, create_chat, list_chats, save_chat_message,
@@ -877,7 +880,8 @@ class LuminaWindow(QMainWindow):
             return  # one consumer per process; duplicates are defects
         if not self._wire_seat_allowed():
             return  # W-B1: this data root may not use the Wire seat
-        autonomy = WireAutonomy(is_busy=self._wire_agent_busy)
+        autonomy = WireAutonomy(is_busy=self._wire_agent_busy,
+                                intake_store=self._wire_prime_store)
         if fresh or autonomy.watermark() is None:
             # GUI thread: a short per-round timeout so a dead relay cannot
             # hold the window; records the activation watermark.
@@ -902,6 +906,31 @@ class LuminaWindow(QMainWindow):
         # Forget the watermark even if the consumer never started, so the next
         # enable always takes a fresh one.
         persistence.update({WIRE_AUTONOMY_WATERMARK_PREF: None})
+
+    def _stage_wire_prime_review(self, intake_id: str) -> None:
+        """Owner click stages peer data only; preserves input/turn and authority."""
+        try:
+            item = self._wire_prime_store.get(intake_id)
+            if item is None or item["state"] != "needs_review":
+                return
+            stage_wire_prime_attachment(item, self._pending_text_attachments,
+                                        self.chat_widget.show_attachment_preview)
+            self.chat_widget.add_operator_message(
+                "Wire request attached as peer data. Add your instruction and send "
+                "when ready; no turn was started and no tool work was authorized."
+            )
+        except Exception as exc:
+            self.chat_widget.add_operator_message(
+                f"Wire request could not be attached ({type(exc).__name__})."
+            )
+
+    def _dismiss_wire_prime_review(self, intake_id: str) -> None:
+        def run():
+            try:
+                self._wire_prime_store.dismiss(intake_id)
+            except Exception as exc:
+                print(f"[WIRE-PRIME] dismiss failed: {type(exc).__name__}", flush=True)
+        threading.Thread(target=run, name="wire-prime-dismiss", daemon=True).start()
 
     def _wire_unread_attachment(self):
         """Unread Wire messages for THIS normal turn, or None. Never raises.
@@ -1169,9 +1198,15 @@ class LuminaWindow(QMainWindow):
         self._wire_autonomy: WireAutonomy | None = None
         self._wire_unread_pending = None
 
+        self._wire_prime_store = PrimeIntakeStore()
+        self.wire_prime_panel = WirePrimePanel(self._wire_prime_store, COLORS)
+        self.wire_prime_panel.stage_requested.connect(self._stage_wire_prime_review)
+        self.wire_prime_panel.dismiss_requested.connect(self._dismiss_wire_prime_review)
+
         main.addWidget(self.chat_widget, 1)
         main.addWidget(self.settings_panel, 1)
         main.addWidget(self.review_panel, 1)
+        main.addWidget(self.wire_prime_panel)
         main.addWidget(self.wire_panel)
 
         self.status_bar = StatusBar()

@@ -72,6 +72,9 @@ from tools.aivengers_wire import (
     WireSeatQuarantinedError,
     WireUnavailableError,
 )
+from comms.wire_prime_intake import (
+    HANDOFF_INSTRUCTIONS, PrimeIntakeStore, acknowledgement, extract_request,
+)
 
 __all__ = [
     "PREF_ENABLED",
@@ -194,6 +197,7 @@ def render_prompt(
     kept.reverse()
     parts = [
         PEER_PREAMBLE,
+        HANDOFF_INSTRUCTIONS,
         f"You were addressed on the Wire (reason: {event['reason']}). Your reply is "
         f"posted to #{message['channel']} as a reply to message {message['id']}.",
     ]
@@ -413,6 +417,7 @@ class WireAutonomy:
         max_reply_chars: int = DEFAULT_MAX_REPLY_CHARS,
         watch_timeout_ms: int = WATCH_TIMEOUT_MS,
         log: Callable[[str], None] | None = None,
+        intake_store: PrimeIntakeStore | None = None,
     ) -> None:
         self._client = client if client is not None else AivengersWireClient()
         self._turn_fn: TurnFn = turn_fn if turn_fn is not None else _default_turn
@@ -426,6 +431,8 @@ class WireAutonomy:
         self._max_reply_chars = max_reply_chars
         self._watch_timeout_ms = watch_timeout_ms
         self._log = log or (lambda line: print(f"[WIRE-AUTONOMY] {line}", flush=True))
+        self._prime_intake = intake_store if intake_store is not None else PrimeIntakeStore()
+        self._prime_ack_after = ""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._retry_at = 0.0
@@ -519,6 +526,9 @@ class WireAutonomy:
 
     def drain_once(self) -> int:
         """Process the queued events after the watermark. Returns turns started."""
+        # Recover only idempotent routing receipts, never model/tool execution.
+        if not self._stop.is_set() and not self._global_gate():
+            self._recover_prime_intakes()
         # Evidence belongs to THIS drain, never a previous successful exchange.
         self._attention_listed = False
         self._attention_check_gate = None
@@ -726,6 +736,22 @@ class WireAutonomy:
             # a reply now would be an unrecorded answer, so it is withheld.
             self._log(f"lease lapsed during the turn; reply withheld id={attention_id[:12]}")
             return
+        try:
+            request = extract_request(text)
+            if request is not None:
+                item = self._prime_intake.enqueue(self._client.state_dir, event, request)
+        except Exception as exc:
+            self._log(f"Prime forwarding failed: {type(exc).__name__} id={attention_id[:12]}")
+            self._finish(attention_id, "failed", note="Prime forwarding could not be recorded")
+            return
+        if request is not None:
+            try:
+                self._post_prime_receipt(item)
+            except Exception as exc:
+                # The intake is durable. A lost acknowledgement is recovered
+                # by its stable Wire key, without running the model again.
+                self._log(f"Prime receipt pending: {type(exc).__name__} id={attention_id[:12]}")
+            return
         if len(text) > self._max_reply_chars:
             text = text[: self._max_reply_chars].rstrip() + "\n[reply truncated]"
         # A reply the frame encoder cannot encode (a lone surrogate) must not
@@ -757,6 +783,51 @@ class WireAutonomy:
             self._finish(attention_id, "failed", note=note)
             return
         self._finish(attention_id, "completed", response_message_id=posted["id"])
+
+    def _post_prime_receipt(self, item: dict) -> None:
+        """One stable, application-written forwarding receipt; no work receipt."""
+        source = item["source"]
+        if self._stop.is_set() or self._global_gate():
+            return  # durable intake survives; disabled means no outward reply
+        token = self._capture_suspension(source["channel"])
+        if self._suspension_hold(token):
+            return
+        posted = self._client.post(
+            acknowledgement(item), channel=source["channel"], reply_to=source["id"],
+            client_id="prime-route-" + item["intake_id"],
+        )
+        self._prime_intake.record_ack(item["intake_id"], posted["id"])
+        # Existing attention 'completed' proves this conversational reply only.
+        # The separate intake remains needs_review: no tool work is completed.
+        self._finish(item["attention_id"], "completed", response_message_id=posted["id"])
+
+    def _recover_prime_intakes(self) -> None:
+        root = getattr(self._client, "state_dir", None)
+        if root is None:
+            return
+        try:
+            items = self._prime_intake.pending_acks(root, after=self._prime_ack_after)
+            if not items:
+                self._prime_ack_after = ""
+        except Exception as exc:
+            self._log(f"Prime receipt recovery unavailable: {type(exc).__name__}")
+            return
+        for item in items:
+            if self._stop.is_set() or self._global_gate():
+                return
+            try:
+                self._prime_ack_after = item["intake_id"]
+                # A restored database may point at another relay incarnation.
+                # Verify the original canonical identity before any retry.
+                source = item["source"]
+                got = self._client.read_since(source["id"] - 1,
+                                              channel=source["channel"], limit=1)
+                if not got or any(got[0].get(k) != v for k, v in source.items()):
+                    continue
+                self._post_prime_receipt(item)
+            except Exception as exc:
+                self._log(f"Prime receipt still pending: {type(exc).__name__}")
+                break  # an outage must not spin through the queue
 
     @staticmethod
     def _accept_reply(result: Any) -> str | None:

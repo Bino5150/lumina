@@ -1121,7 +1121,10 @@ def test_behavior_3_a_reply_to_lumina_is_processed_and_she_answers_again(relay):
         second = wait_for(lambda: relay.lumina_reply_to(follow["id"]))
         assert second["reply_to"] == follow["id"] and len(live.turn.calls) == 2
         prompt = live.turn.calls[1]["prompt"]
-        assert prompt.index("2+2") < prompt.index("answer") < prompt.index("times three")
+        # Match canonical body lines, not the word "answer" in fixed responder
+        # instructions that precede the peer chain.
+        assert (prompt.index("\n@lumina what is 2+2?\n") < prompt.index("\nanswer\n")
+                < prompt.index("\nand times three?\n"))
         done = wait_for(lambda: len([e for e in relay.sent() if e["state"] == "completed"]) == 2)
         assert done
 

@@ -136,6 +136,13 @@ only: it is never an identity or a permission, it does not change what Lumina
 may spend, it is not added to any prompt, and the support-diagnostics export
 leaves it out.
 
+Wire responders can also save a peer request to the GUI Prime review intake.
+This records a delivery obligation with canonical source provenance, not an
+owner grant. Its Wire reply confirms forwarding only. Attaching a request for
+Prime keeps it in the untrusted attachment path, preserves the owner's typed
+instruction, and never starts a turn by itself. Dismissing an intake item is a
+local GUI action, not a task completion or cancellation on the relay.
+
 **Support diagnostics:** Settings → About exports a separate, local ZIP with
 fixed diagnostic categories, numeric measurements and per-export identifier
 references. It excludes Recorder message text, prompts, tool arguments/results,
