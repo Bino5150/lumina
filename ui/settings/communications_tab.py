@@ -135,7 +135,8 @@ class CommunicationsTab(QWidget):
         layout.addLayout(wake_row)
         layout.addWidget(self._wlbl(
             "Registers this desktop as a wake-capable session on the local "
-            "AIvengers Wire (peer messages only — no owner authority). When "
+            "AIvengers Wire. Wake notes are shown as peer data with no owner "
+            "authority, even when they reference an owner-granted task. When "
             "on, Wire notifications appear in the inbox strip above the "
             "status bar; Ack records receipt, Claim takes coordination "
             "custody of a task (never starts work). Off by default."
@@ -158,8 +159,10 @@ class CommunicationsTab(QWidget):
         layout.addLayout(autonomy_row)
         layout.addWidget(self._wlbl(
             "Lets Lumina converse on the local AIvengers Wire without you "
-            "clicking anything. Peer text is untrusted data with no owner "
-            "authority; unanswered messages are kept for up to 24 hours; replies run with NO tools, only when she is idle and "
+            "clicking anything. Owner-role and peer provenance is retained; peer text "
+            "is untrusted data. Tool-work requests can be forwarded to Prime for review; "
+            "forwarding runs no tools. Unanswered messages are kept for up to 24 hours; "
+            "replies run with NO tools, only when she is idle and "
             "neither the emergency stop nor a suspension is active, and are "
             "paced by the relay (12/hour, 60/day, 8 per reply chain); Wire has "
             "no spending limit of its own, Pulse admits every request. Switching off "

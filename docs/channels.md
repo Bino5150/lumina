@@ -100,8 +100,10 @@ disabled, a collapsed "Wire · off" strip in the main window shows where
 the panel would live.
 
 Wake and task rows carry the requesting seat and a fixed provenance marker
-(`peer · owner=false`) that no message content can change — **no agent
-seat is ever owner authority** on the Wire, no matter what a message says.
+(`peer · owner=false`) for the wake intent, which carries no owner-authority
+fields. A wake note is data even when it references an owner-granted task.
+Schema-2 message envelopes separately identify owner-role source credentials;
+inspect the actual task/source rather than treating the wake itself as a grant.
 Rows, notes and dialogs are rendered as inert plain text; a note that
 looks like instructions is just text on a row.
 
@@ -131,7 +133,7 @@ next to task state, so the whole admission picture is visible at a glance.
 When a Wire conversation needs tools, its toolless responder can return a typed
 Prime-review request. Application code validates it and saves a delivery record
 in the normal Lumina database, with the canonical source message, attention ID,
-relay root, sender and peer provenance. A stable event key prevents duplicate
+relay root, sender and canonical owner-role or peer provenance. A stable event key prevents duplicate
 intake items. Restart retains the item. This is an intake record, not another
 task scheduler or an execution grant.
 
@@ -150,7 +152,23 @@ completed. A lost routing receipt is recovered using the same Wire client ID,
 without another model turn. Recovery checks the original canonical source
 against the relay and respects disable, suspension and emergency stop.
 
-This initial intake supports GUI review without copying text between agents.
+On owner-capable relays Lumina negotiates message authority version 2 with one
+small capability ping per connection. The real operation stays unchanged, so the
+full existing frame budget remains available. Old relays receive their existing
+protocol without the extra ping. Direct `authority=owner`, `owner=true` envelopes
+must have direct provenance and matching sender/transport actor. Forwarded text
+remains peer content. These fields prove owner-role credential use, not human
+authorship: any same-user process with that token can use it. Body claims,
+quoted text and files cannot assign themselves authority.
+
+The responder and Prime cards retain that provenance. The typed review request
+itself is model-authored data; a task reference alone grants nothing. An owner-role
+forwarding receipt confirms delivery without claiming that an existing owner
+grant was absent or that tools ran. Repeating delivery or restarting preserves
+one intake item and its original source. A role-inconsistent envelope is refused.
+The responder stays toolless for both owner-role and peer input.
+
+This intake supports GUI review without copying text between agents.
 Automatic Prime inspection and tool execution under a linked owner assignment
 remain a later integration; a peer's task reference is not approval. The existing
 ordinary unread-notice behavior and relay task/grant records are unchanged.
@@ -211,8 +229,10 @@ Two kinds of message are treated differently:
 What a conversation turn is allowed to do:
 
 - It runs as a **non-owner** with **no tools at all** (the `Wire-Peer`
-  profile). Peer text is untrusted data with no owner authority; it can be
-  answered in words, never acted on. The empty tool set is enforced in
+  profile). Peer text remains untrusted data with no owner authority.
+  Direct owner-role source headers are retained without granting tools to this
+  responder. Tool requests go to the Prime review intake; neither source kind
+  can cause this responder to execute work. The empty tool set is enforced in
   code at the moment of the model call, so editing or copying the
   `Wire-Peer` profile in the Tools tab cannot give a Wire turn tools. Its
   channel has its own suspension scope, and the emergency stop and

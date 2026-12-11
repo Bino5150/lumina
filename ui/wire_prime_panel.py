@@ -1,7 +1,9 @@
-"""GUI delivery of peer requests. No model calls, relay writes or execution."""
+"""GUI delivery of Wire requests. No model calls, relay writes or execution."""
 
 import json
 import os
+
+from comms.wire_origin import origin_label
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -72,7 +74,7 @@ class WirePrimePanel(QWidget):
             self._fingerprint = None
             return
         self.setVisible(total > 0)
-        self.summary.setText(f"Prime review · {total} peer request(s) awaiting review")
+        self.summary.setText(f"Prime review · {total} Wire request(s) awaiting review")
         fingerprint = json.dumps([items, total], sort_keys=True)
         if fingerprint == self._fingerprint:
             return
@@ -92,7 +94,7 @@ class WirePrimePanel(QWidget):
             box = QVBoxLayout(card)
             title = QLabel(f"#{source['channel']} · message {source['id']} · "
                            f"{source['sender']} via {source['transport_actor']} · "
-                           "peer / owner=false")
+                           f"{origin_label(source)}")
             title.setTextFormat(Qt.TextFormat.PlainText)
             title.setWordWrap(True)
             box.addWidget(title)

@@ -78,7 +78,7 @@ def package_submission(content, pending_text_attachments):
 
 
 def stage_wire_prime_attachment(item, pending_text_attachments, preview) -> bool:
-    """Stage peer data on an owner click. Never submit a turn or alter text.
+    """Stage Wire request data on an owner click. Never submit a turn or alter text.
 
     Returns whether a new attachment was staged; repeated clicks are harmless.
     This seam runs in the blocking Qt-free gate as well as the GUI companion.

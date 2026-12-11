@@ -36,7 +36,7 @@ def test_panel_renders_plain_data_and_emits_ids_only(tmp_path):
     panel.toggle.click()
     panel.show()
     QApplication.processEvents()
-    assert "1 peer request" in panel.summary.text()
+    assert "1 Wire request" in panel.summary.text()
     assert all(label.textFormat() == Qt.TextFormat.PlainText for label in panel.findChildren(QLabel))
     assert any("no tool work executed" in label.text()
                for label in panel.findChildren(QLabel))
@@ -80,7 +80,7 @@ def test_page_bound_is_visible_and_dismissal_reveals_retained_items(tmp_path):
     assert store.snapshot(limit=200)[1] == 51
     store.dismiss(items[0]["intake_id"])
     panel.refresh()
-    assert "50 peer request" in panel.summary.text()
+    assert "50 Wire request" in panel.summary.text()
     panel.deleteLater()
 
 
@@ -93,4 +93,37 @@ def test_unavailable_store_keeps_existing_cards_visible(tmp_path):
     store.snapshot = locked
     panel.refresh()
     assert "unavailable" in panel.summary.text() and panel.rows.count() == count
+    panel.deleteLater()
+
+
+def test_owner_and_peer_cards_keep_roles_and_staging_preserves_draft(tmp_path):
+    store, _ = saved(tmp_path)
+    source = canonical_event(mid=20, aid='owner-event')
+    source['message'].update(owner=True, authority='owner', sender='bino', transport_actor='bino')
+    payload = dict(version=1, summary='Owner task', requested_action='Review the assigned task',
+                   evidence_refs=[], task_ref='owner-task')
+    item = store.enqueue(tmp_path, source, payload)
+    panel = WirePrimePanel(store, COLORS)
+    panel.refresh()
+    panel.resize(1050, 520)
+    panel.toggle.click()
+    panel.show()
+    QApplication.processEvents()
+    labels = [label.text() for label in panel.findChildren(QLabel)]
+    assert any('owner-role / owner=true' in text for text in labels)
+    assert any('peer / owner=false' in text for text in labels)
+    previews, notes = [], []
+    worker = object()
+    fake = SimpleNamespace(_wire_prime_store=store, _pending_text_attachments=[], worker=worker,
+                           chat_widget=SimpleNamespace(show_attachment_preview=previews.append,
+                           add_operator_message=notes.append, input=SimpleNamespace(text='Keep my draft')))
+    LuminaWindow._stage_wire_prime_review(fake, item['intake_id'])
+    assert fake.worker is worker and fake.chat_widget.input.text == 'Keep my draft'
+    assert '"owner": true' in fake._pending_text_attachments[0][1]
+    assert 'model-authored' in fake._pending_text_attachments[0][1]
+    if os.environ.get('WIRE_PRIME_OWNER_SHOT'):
+        panel.detail.verticalScrollBar().setValue(panel.detail.verticalScrollBar().maximum())
+        QApplication.processEvents()
+        assert panel.grab().save(os.environ['WIRE_PRIME_OWNER_SHOT'])
+    panel.close()
     panel.deleteLater()

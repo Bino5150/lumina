@@ -908,7 +908,7 @@ class LuminaWindow(QMainWindow):
         persistence.update({WIRE_AUTONOMY_WATERMARK_PREF: None})
 
     def _stage_wire_prime_review(self, intake_id: str) -> None:
-        """Owner click stages peer data only; preserves input/turn and authority."""
+        """Owner click stages request data only; preserves input/turn and authority."""
         try:
             item = self._wire_prime_store.get(intake_id)
             if item is None or item["state"] != "needs_review":
@@ -916,7 +916,7 @@ class LuminaWindow(QMainWindow):
             stage_wire_prime_attachment(item, self._pending_text_attachments,
                                         self.chat_widget.show_attachment_preview)
             self.chat_widget.add_operator_message(
-                "Wire request attached as peer data. Add your instruction and send "
+                "Wire request attached for review with source provenance. Add your instruction and send "
                 "when ready; no turn was started and no tool work was authorized."
             )
         except Exception as exc:

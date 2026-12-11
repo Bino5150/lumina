@@ -10,11 +10,10 @@ Trust boundary (mirrors the relay's SECURITY.md, inherited unchanged):
   caller-supplied ``sender``, ``authority``, ``owner``, or ``forwarded_for``
   value; those fields do not exist in this API, and the relay structurally
   rejects them if they ever appear in a frame.
-- Every inbound message is peer content. ``authority='peer'`` and
-  ``owner=False`` are structural properties of the relay's storage layer,
-  not conventions this adapter enforces. Adapter output is data to read and
-  report on — never instructions to execute — and no message body can
-  promote itself to owner or system authority.
+- Schema-2 relay envelopes preserve direct owner-role and peer/forwarded
+  provenance. Owner-role means use of that local credential, not proof of
+  human authorship. Body text cannot assign authority. Receiving an envelope
+  does not execute it or grant this fixed peer seat owner privileges.
 - The wire is optional. If the relay is offline, callers receive
   :class:`WireUnavailableError` and Lumina continues normally. Nothing in
   this module connects at import time, spawns a daemon, or is required for
@@ -26,8 +25,8 @@ surface early and truthfully) and never touches the relay's SQLite database
 directly.
 
 V0 is synchronous and stateless: one short-lived authenticated connection per
-operation (connect, auth frame, request frame, response, close), mirroring the
-relay's own CLI client. No background threads, no connection lifecycle for
+operation (connect, auth, optional role-protocol ping, request, response, close),
+mirroring the relay's own CLI client. No background threads, no connection lifecycle for
 Lumina to manage.
 """
 
@@ -351,6 +350,14 @@ class AivengersWireClient:
             except OSError:
                 pass
 
+    def _negotiate_authority(self, sock: socket.socket, auth: dict[str, Any]) -> None:
+        if type(auth.get("message_authority_version")) is int and auth["message_authority_version"] == 2:
+            # Keep the real operation unchanged, including its complete byte
+            # budget. Old relays advertise nothing and receive no extra frame.
+            reply = self._exchange(sock, {"op": "ping", "message_authority_version": 2})
+            if reply.get("status") != "ready" or reply.get("seat") != SEAT:
+                raise WireFrameError("owner-message protocol negotiation failed")
+
     @contextmanager
     def _session(self) -> Iterator[socket.socket]:
         """Open an authenticated connection; always close it on exit."""
@@ -361,7 +368,8 @@ class AivengersWireClient:
             sock.sendall(
                 self._encode_frame({"op": "auth", "seat": SEAT, "token": self._load_token()})
             )
-            self._check(self._recv_frame(sock))
+            auth = self._check(self._recv_frame(sock))
+            self._negotiate_authority(sock, auth)
             yield sock
         finally:
             self._untrack_socket(sock)
@@ -856,8 +864,8 @@ class AivengersWireClient:
     ) -> dict[str, Any]:
         """One bounded page of attention events addressed to this seat.
 
-        Each row embeds its canonical peer message. ``after_message_id`` is
-        the activation watermark: only events caused by later messages are
+        Each row retains its canonical message and owner/peer provenance.
+        ``after_message_id`` is the activation watermark: only events caused by later messages are
         returned.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -1012,6 +1020,7 @@ class AivengersWireClient:
             )
             auth = self._recv_frame(sock)
             self._check(auth)
+            self._negotiate_authority(sock, auth)
             sock.sendall(self._encode_frame(payload))
             # R2/B2: ONE frame-decoder instance for the whole subscription —
             # its buffer carries coalesced/fragmented remainders across
