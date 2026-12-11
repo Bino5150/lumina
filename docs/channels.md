@@ -2,10 +2,9 @@
 
 Two remote channels are live today. Both share the same underlying trust
 architecture (see [Security & Authority](security.md)) — they just sit at
-very different points on it. Two further surfaces on the local AIvengers
-Wire are described at the end of this page: the optional wake listener
-(which never starts a model turn) and, behind a separate switch, Wire
-conversations (which can start a bounded, tool-less, non-owner turn).
+very different points on it. The local AIvengers Wire also has a passive Wake inbox, optional toolless
+conversations and a separate owner-assignment execution policy for GUI Prime.
+All three controls are off by default; see the Wire sections below.
 
 ## Telegram — full trust, your pocket
 
@@ -93,9 +92,8 @@ Communications (the toggle persists across restarts), or start the app with
 `LUMINA_WIRE_WAKE=1` in the environment — the canary overrides a stored
 "off" for that start only. While enabled, the listener speaks the Wire
 protocol and updates the panel; it performs **zero model inference** while
-merely listening and has no code path that can start a model turn (the
-separate [Wire conversations](#aivengers-wire--conversations-experimental-default-off)
-switch below is the only Wire feature that can). When
+merely listening. The separate Wire conversations and Prime owner assignments
+policies below can consume its events to start their respective turns. When
 disabled, a collapsed "Wire · off" strip in the main window shows where
 the panel would live.
 
@@ -116,11 +114,13 @@ The panel's three controls, and what they honestly mean:
   enforced server-side by lease and task fencing). It does **not** execute
   work; actual work still goes through the normal admission stack
   ([suspension](security.md#runaway-suspension), emergency stop, budgets).
-- **Release** — offered on claimed tasks and enabled only for claims this
-  session holds; an earlier session's claim shows the button disabled with
+- **Release** — offered on coordination-only claimed tasks and enabled only for
+  claims this session holds; an earlier session's claim shows the button disabled with
   an "earlier session" note. Release is permanent: the Wire protocol's
   only unclaim records the task as `failed` with the note "released by
   owner without execution."
+  Prime-tracked tasks disable this control: use Stop for running work or owner
+  task cancellation instead of asserting that nothing executed.
 
 A wake notification does not mean a model turn resumed, and an ack does not
 mean anything ran. The panel shows the suspension and emergency-stop state
@@ -168,10 +168,87 @@ grant was absent or that tools ran. Repeating delivery or restarting preserves
 one intake item and its original source. A role-inconsistent envelope is refused.
 The responder stays toolless for both owner-role and peer input.
 
-This intake supports GUI review without copying text between agents.
-Automatic Prime inspection and tool execution under a linked owner assignment
-remain a later integration; a peer's task reference is not approval. The existing
-ordinary unread-notice behavior and relay task/grant records are unchanged.
+This intake supports GUI review without copying text between agents. A peer's
+task reference is never approval. Owner assignments have a separate execution
+path below; the toolless responder itself never gains tools.
+
+### GUI Prime owner assignments (experimental, default off)
+
+**Settings → Communications → Wire Prime owner assignments** enables automatic
+tool work for existing owner-issued task cards addressed explicitly to Lumina.
+Enabling also turns on the existing Wake listener; it does not enable toolless
+conversations. Prime discovers addressed owner task cards directly, across all
+attention delivery states, independently of conversation pacing. Wake hints are
+also accepted; the original owner task card supplies the instruction. The legacy `owner_granted` flag alone is insufficient: operator-local
+tasks without the source card or explicit assignee cannot execute. A forwarded/model-authored request cannot choose a different
+task or replace its scope. Peer requests remain review-only and show **Needs
+Bino**: issue an owner task addressed to Lumina, or attach the request and send
+your own normal desktop instruction. **Retry grant lookup** retries lookup only,
+never an execution attempt. Existing review controls remain available.
+
+Anything able to use the local owner-role credential, including another agent,
+can issue these tool-using assignments once enabled. This is a trusted local
+same-user application, with normal owner tools; it is not an OS sandbox against
+processes that can edit the same user's files or application code. No activation
+occurs merely by installing this version. The switch is an explicit desktop
+control, with no routing-policy tool or remote slash-command endpoint.
+
+Prime queues behind your foreground turn, compaction/rebuild and Telegram work.
+She uses the real GUI agent and normal tool registry in a dedicated task chat,
+leaving the existing draft and pending media/attachments intact and restoring the
+borrowed chat view afterward. The canonical instruction is stamped
+`WIRE_OWNER_ASSIGNMENT`, not a keyboard submission; evidence remains data. Normal
+memory tools retain existing Palace rules. Dream summaries remain model-authored
+untrusted synthesis; Wire messages cannot enter the authoritative My Human
+curation input as direct owner words.
+
+| Capability | Wire owner assignment |
+| --- | --- |
+| Ordinary enabled filesystem, code and other Prime tools | Runs under existing tool/Pulse/Stop rules |
+| Original task instruction and scope | Trusted instruction from the canonical owner card |
+| Peer request/evidence | Data attachment; cannot broaden the assignment |
+| Background/scheduled tasks and managed process trees | Carry the same assignment; actual supervisors record outcomes |
+| Browser Companion owner URL grants, missions and protected site-action ingress | Require a direct owner instruction; Wire source does not mint these |
+| Site-action human review reached by an automatic turn | Immediately refused with a visible review-needed notice |
+| Palace owner promotion and image-draft approval | Existing real owner approval required; Wire text cannot impersonate a click or affirmation |
+| Owner request affinity / desktop turn recovery | Not inherited; no automatic recovery offer or blind replay |
+| Routing policy, suspension/resume, Stop/rearm and credential/provider/Pulse settings | No new model-facing control API; existing desktop/provenance requirements apply |
+
+Before each provider/tool/queued dispatch, Prime checks the current task scope,
+claiming session and live lease without a cache. Relay/listener/session loss,
+cancellation, changed scope or changed claimant refuses new admissions.
+Already-admitted work finishes cooperatively. Heartbeats continue on the existing
+listener thread. The fixed `channel:wireprime:exec` suspension scope is independent
+of owner chat and the closed Wire conversation scope family; the existing
+suspension controls can inspect/resume it, while global Stop covers all work.
+Resuming never refreshes an old attempt's token or Stop epoch.
+
+A durable attempt is saved before claim/launch. Duplicate delivery never starts
+another execution. Prime's final structured outcome is checked alongside actual
+turn failure/cancellation state. Pending descendants keep the task **waiting**;
+when they settle, Prime inspects their receipts in a continuation of the same
+attempt before reporting completion. Continuations have no count cap by intent:
+they occur only after real pending work settles, not through inference polling;
+Stop, suspension and the existing Pulse policy remain authoritative. Wake/claim
+execution adds no rate or spending cap. The separate conversational attention
+path retains its existing pacing; a routed task card gets no paid toolless reply.
+
+The Wire keeps its existing `completed`/`failed` outcomes and owner cancellation.
+`blocked` maps to failed with its reason retained. Missing/ambiguous model outcome,
+receipt failure or crash ambiguity remains local **unknown**, never success.
+Full reports and child receipts are retained in the normal database (including
+agent backup); a convenience JSON copy lives under `DATA_DIR/wire-prime-reports/`.
+The execution enable switch is installation-local and omitted from agent backups;
+a restored copy starts with it off. The intake shows the canonical task instruction separately from forwarded request
+data, plus the attempt, actual phase, summary and report path. Dismiss only
+hides the intake item; it does not stop or complete the task.
+
+A restart never reruns or adopts saved work. An exact already-written terminal
+Wire receipt can reconcile locally; otherwise a retired session leaves an unknown
+attempt. A still-live other GUI's custody is left alone. To retry, cancel the old
+Wire task with the owner seat and issue a **new task id**. There is no automatic
+unclaim/transfer or tool replay. Lost completion replies retry/reconcile only the
+saved terminal receipt, never execution.
 
 ### Autonomous conversations
 

@@ -104,7 +104,7 @@ jobs:
         run: python -m pytest tests/test_support_diagnostics_qt.py -v -rs
 
       - name: Run Qt-bound Wire Prime intake guards (blocking)
-        run: python -m pytest tests/test_wire_prime_panel_01.py -v -rs -m "not castle_walls_evidence"
+        run: python -m pytest tests/test_wire_prime_panel_01.py tests/test_wire_prime_execution_qt_01.py -v -rs -m "not castle_walls_evidence"
 
       - name: Run Qt-bound Castle Walls guards (blocking)
         run: python -m pytest tests/test_castle_walls_repaired_wiring_01.py tests/test_vision_multi_image_01.py -v -rs -m "not castle_walls_evidence"

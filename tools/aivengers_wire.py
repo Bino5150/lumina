@@ -450,6 +450,56 @@ class AivengersWireClient:
         with self._session() as sock:
             return self._read_messages(sock, after=after, channel=channel, limit=limit)
 
+    def message_by_id(self, message_id: int) -> dict[str, Any] | None:
+        """Read an exact canonical message, across channels, without a cursor.
+
+        The global ID is authoritative; a later row is not a substitute for
+        a missing source. This uses the existing relay's channel-less read.
+        """
+        if type(message_id) is not int or message_id <= 0:
+            raise WireError("message_id must be a positive integer")
+        with self._session() as sock:
+            rows = self._read_messages(sock, after=message_id - 1, channel=None, limit=1)
+        return rows[0] if rows and rows[0]["id"] == message_id else None
+
+    def task_get(self, task_ref: str) -> dict[str, Any] | None:
+        """Inspect an existing task; this does not grant or claim execution."""
+        if not isinstance(task_ref, str) or not task_ref:
+            raise WireError("task_ref must be a non-empty string")
+        with self._session() as sock:
+            response = self._exchange(sock, {"op": "task_get", "task_id": task_ref})
+        if "task" not in response:
+            raise WireFrameError("missing task record")
+        task = response["task"]
+        if task is not None and (not isinstance(task, dict) or task.get("task_id") != task_ref):
+            raise WireFrameError("invalid task record")
+        return task
+
+    def request_task_wake(self, task_ref: str, session_id: str, *,
+                          idempotency_key: str) -> dict[str, Any]:
+        """Request this GUI session's existing task wake, never create a grant.
+
+        Fixed target/seat and a stable handoff key avoid cross-seat routing
+        and duplicate intents. The relay still owns task/session admission.
+        """
+        for value, field in ((task_ref, "task_ref"), (session_id, "session_id"),
+                             (idempotency_key, "idempotency_key")):
+            if not isinstance(value, str) or not value:
+                raise WireError(f"{field} must be a non-empty string")
+        with self._session() as sock:
+            response = self._exchange(sock, {
+                "op": "wake", "target_seat": SEAT, "task_ref": task_ref,
+                "target_session_id": session_id, "idempotency_key": idempotency_key,
+                "note": "Prime handoff for the existing owner assignment",
+            })
+        wake = response.get("wake")
+        if (not isinstance(wake, dict) or not isinstance(wake.get("wake_id"), str)
+                or not wake["wake_id"] or wake.get("task_ref") != task_ref
+                or wake.get("target_seat") != SEAT
+                or wake.get("target_session_id") != session_id):
+            raise WireFrameError("invalid Prime task wake")
+        return wake
+
     @staticmethod
     def _listing_page(
         response: dict[str, Any], *, rows_key: str, key: str,
@@ -493,7 +543,7 @@ class AivengersWireClient:
         return rows, more, cursor
 
     def _read_messages(
-        self, sock: socket.socket, *, after: int, channel: str, limit: int,
+        self, sock: socket.socket, *, after: int, channel: str | None, limit: int,
     ) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         for page_index in range(MAX_READ_LIMIT):
@@ -825,8 +875,9 @@ class AivengersWireClient:
 
         The relay enforces claimant identity and task state server-side. W1
         uses this ONLY for the owner's explicit Release control (outcome
-        ``failed`` with an explicit released-without-execution note) — never
-        for autonomous completion of work.
+        ``failed`` with an explicit released-without-execution note). The separate
+        enabled Prime assignment coordinator also records verified outcomes
+        for its own canonical assignment and claimed session.
         """
         if outcome not in ("completed", "failed"):
             raise WireError("outcome must be 'completed' or 'failed'")

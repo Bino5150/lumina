@@ -59,6 +59,7 @@ def test_settings_promotes_one_multimodal_tab_and_removes_old_top_level_stubs(
         wire_wake_toggle_changed = Signal(bool)
         # WIRE-AUTONOMY-01: connected unconditionally too, so stand-ins carry it.
         wire_autonomy_toggle_changed = Signal(bool)
+        wire_prime_toggle_changed = Signal(bool)
 
         def __init__(self, *args, **kwargs):
             super().__init__()
@@ -78,6 +79,10 @@ def test_settings_promotes_one_multimodal_tab_and_removes_old_top_level_stubs(
     monkeypatch.setattr(panel_module, "MultimodalTab", _SignalTab)
 
     panel = panel_module.SettingsPanel(SimpleNamespace(), COLORS)
+    prime_policy_changes = []
+    panel.wire_prime_toggle_changed.connect(prime_policy_changes.append)
+    panel.comms_tab.wire_prime_toggle_changed.emit(True)
+    assert prime_policy_changes == [True]
     tabs = panel.findChild(QTabWidget)
     labels = [tabs.tabText(i) for i in range(tabs.count())]
 

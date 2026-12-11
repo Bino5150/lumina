@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from core import dispatch_ledger
 from core import emergency_stop
 from core import suspension_runtime
+from core import wire_assignment_runtime as wire_assignment
 
 MAX_CONCURRENT_TASKS = 2
 RESULT_TTL_SECONDS = 30 * 60       # matches core/headless.py's IDLE_TIMEOUT_SECONDS convention
@@ -38,12 +39,37 @@ _scheduler_thread_lock = threading.Lock()  # guards _scheduler_thread creation o
 _scheduler_wake = threading.Event()        # lets schedule_task() interrupt a long idle sleep
 
 
+def _notify(task_id, entry, *, token=None):
+    return wire_assignment.observe_work('task', task_id, entry['status'], entry, token=token)
+
+
+def _publish(task_id, entry, *, token=None):
+    # Creation must reserve its Wire identity before replacing a global
+    # queue result. A duplicate id cannot overwrite/cancel another live job.
+    if token is not None:
+        if not _notify(task_id, entry, token=token):
+            return False
+    with _results_lock:
+        _results[task_id] = entry
+    return True if token is not None else _notify(task_id, entry)
+
+
 def _cancelled(task_id: str, reason: str = None) -> None:
     entry = {"status": "cancelled", "result": None, "completed_at": time.time()}
     if reason:
         entry["reason"] = reason
-    with _results_lock:
-        _results[task_id] = entry
+    _publish(task_id, entry)
+
+
+def _cancelled_submission(task_id: str, reason: str = None) -> None:
+    """Record refused NEW work without changing an existing child's result."""
+    entry = {'status': 'cancelled', 'result': None, 'completed_at': time.time()}
+    if reason:
+        entry['reason'] = reason
+    def publish():
+        with _results_lock:
+            _results[task_id] = entry
+    wire_assignment.publish_unregistered_refusal('task', task_id, publish)
 
 
 def _capture_lineage(task_id: str):
@@ -56,7 +82,7 @@ def _capture_lineage(task_id: str):
     try:
         suspension_runtime.verify(suspension_runtime.resolve(token))
     except suspension_runtime.SuspensionRefused as refused:
-        _cancelled(task_id, f"suspension:{refused.refusal}")
+        _cancelled_submission(task_id, f"suspension:{refused.refusal}")
         return None
     return token
 
@@ -97,6 +123,7 @@ def _settle_fault(task_id: str, exc: BaseException) -> None:
         if current is not None and current.get("status") != "running":
             return
         _results[task_id] = entry
+    _notify(task_id, entry)
     print(f"[TASK-QUEUE] task {task_id[:8]} wrapper fault: {type(exc).__name__}", flush=True)
 
 
@@ -163,8 +190,7 @@ def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=
         entry = {"status": status, "result": result, "completed_at": time.time()}
         if reason:
             entry["reason"] = reason
-        with _results_lock:
-            _results[task_id] = entry
+        _publish(task_id, entry)
 
     def _run():
         try:
@@ -182,7 +208,8 @@ def _dispatch_with_epoch(task_id: str, task_epoch: int, fn, args, kwargs, token=
 
 def submit_task(fn, *args, task_id: str = None, **kwargs) -> str:
     """Immediate dispatch -- the background-task pattern. Returns task_id
-    right away; fn runs on the shared executor. Never blocks the caller."""
+    right away; fn runs on the shared executor. A duplicate live Wire work
+    identity is refused before replacing any existing result or dispatch."""
     task_id = task_id or str(uuid.uuid4())
     try:
         task_epoch = emergency_stop.capture_epoch_for_new_work()
@@ -190,8 +217,7 @@ def submit_task(fn, *args, task_id: str = None, **kwargs) -> str:
         # Latched, or this call itself came from an already-stale execution
         # -- never run fn(), but still hand back a real task_id so callers
         # don't need a separate "was it even accepted" code path.
-        with _results_lock:
-            _results[task_id] = {"status": "cancelled", "result": None, "completed_at": time.time()}
+        _cancelled_submission(task_id)
         return task_id
     token = _capture_lineage(task_id)
     if token is None:
@@ -200,8 +226,9 @@ def submit_task(fn, *args, task_id: str = None, **kwargs) -> str:
     # CALLER's thread: the executor worker does not inherit it.
     attribution = dispatch_ledger.current_attribution()
 
-    with _results_lock:
-        _results[task_id] = {"status": "running", "result": None, "completed_at": None}
+    if not _publish(task_id, {"status": "running", "result": None, "completed_at": None}, token=token):
+        _cancelled(task_id, 'wire:receipt_unavailable')
+        return task_id
     _dispatch_with_epoch(task_id, task_epoch, fn, args, kwargs, token, attribution)
     return task_id
 
@@ -228,18 +255,19 @@ def schedule_task(run_at: float, fn, *args, task_id: str = None, **kwargs) -> st
     try:
         task_epoch = emergency_stop.capture_epoch_for_new_work()
     except emergency_stop.EmergencyStopError:
-        with _results_lock:
-            _results[task_id] = {"status": "cancelled", "result": None, "completed_at": time.time()}
+        _cancelled_submission(task_id)
         return task_id
     token = _capture_lineage(task_id)
     if token is None:
         return task_id
     attribution = dispatch_ledger.current_attribution()
 
+    # Save assignment custody before making an immediately-due job runnable.
+    if not _publish(task_id, {"status": "scheduled", "result": None, "completed_at": None}, token=token):
+        _cancelled(task_id, 'wire:receipt_unavailable')
+        return task_id
     with _scheduled_lock:
         heapq.heappush(_scheduled, (run_at, task_id, task_epoch, token, fn, args, kwargs, attribution))
-    with _results_lock:
-        _results[task_id] = {"status": "scheduled", "result": None, "completed_at": None}
     _ensure_scheduler_running()
     # The scheduler is a persistent, module-level singleton thread (same
     # pattern as core/headless.py) -- it can already be mid-sleep, computed
@@ -294,8 +322,7 @@ def cancel_task(task_id: str) -> bool:
                 break
         else:
             return False
-    with _results_lock:
-        _results[task_id] = {"status": "cancelled", "result": None, "completed_at": time.time()}
+    _cancelled(task_id)
     return True
 
 
@@ -321,6 +348,8 @@ def cancel_all_scheduled() -> list[str]:
         for task_id in cancelled_ids:
             _results[task_id] = {"status": "cancelled", "result": None, "completed_at": now}
 
+    for task_id in cancelled_ids:
+        _notify(task_id, {"status": "cancelled", "result": None, "completed_at": now})
     _scheduler_wake.set()
     return cancelled_ids
 
@@ -387,8 +416,9 @@ def _scheduler_pass() -> float:
             # a scheduled job becoming permanently non-executable once its
             # original epoch goes stale. Retain the epoch captured back at
             # schedule_task() time instead.
-            with _results_lock:
-                _results[task_id] = {"status": "running", "result": None, "completed_at": None}
+            if not _publish(task_id, {"status": "running", "result": None, "completed_at": None}):
+                _cancelled(task_id, 'wire:receipt_unavailable')
+                continue
             _dispatch_with_epoch(task_id, task_epoch, fn, args, kwargs, token, attribution)
         except Exception as exc:
             if isinstance(task_id, str):

@@ -341,6 +341,16 @@ def _active_store() -> S.SuspensionStore:
 def capture(scope: str) -> S.ExecutionToken:
     """Mint the token for NEW root work in `scope`. Call it where the work
     is created, before any asynchronous handoff, and carry the result."""
+    from core import wire_assignment_runtime as wire
+    parent = inherited()
+    # Internal captures are descendants, not a way to refresh a queued
+    # Wire assignment's suspension epoch or shed its custody checks.
+    if parent is not None and (getattr(parent, 'scope', None) == wire.SCOPE
+                               or wire.binding_for(parent) is not None):
+        verify(parent)
+        if scope != parent.scope:
+            raise SuspensionRefused('wire:scope', 'A Wire assignment cannot change execution scope.')
+        return parent
     store = _active_store()
     try:
         return store.capture(scope)
@@ -400,6 +410,15 @@ def verify(token: S.ExecutionToken) -> None:
         store.verify(token)
     except S.AdmissionRefused as exc:
         raise _refusal_for(exc, getattr(token, "scope", None)) from None
+    _verify_wire(token, 'lineage', 'verify')
+
+
+def _verify_wire(token, kind, name):
+    from core import wire_assignment_runtime as wire
+    try:
+        wire.verify(token, kind, name)
+    except wire.AssignmentRefused as exc:
+        raise SuspensionRefused('wire:' + exc.code, exc.text, cause=exc) from None
 
 
 class Lease:
@@ -422,6 +441,7 @@ def admit(kind: S.LeaseKind, name: str, token: Optional[S.ExecutionToken] = None
     """Admit and lease one dispatch / provider request / consequential write
     in the store's own transaction. Raises SuspensionRefused if refused."""
     token = resolve(token)
+    _verify_wire(token, kind.value, name)
     store = _active_store()
     with _lock:
         rid = _runtime_id

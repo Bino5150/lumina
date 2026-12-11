@@ -119,6 +119,7 @@ class _WakeRow(QFrame):
         self._task_ref = str(wake.get("task_ref", "?"))
         self._task: dict[str, Any] | None = None
         self._current_session_id: str | None = None
+        self._prime_tracked = False
         # R3/O2 (Sonnet): True while a modal confirmation dialog is open on
         # this row. The panel's cap eviction skips dialog-open rows — an
         # incoming wake under load must never evict the row whose Claim/
@@ -271,8 +272,10 @@ class _WakeRow(QFrame):
                 and claimant == self._current_session_id
             )
             self._release_btn.setVisible(True)
-            self._release_btn.setEnabled(bool(mine))
-            if mine:
+            self._release_btn.setEnabled(bool(mine) and not self._prime_tracked)
+            if self._prime_tracked:
+                self._release_btn.setToolTip('Prime tracks this task. Use Stop for running work or owner task cancellation; release-without-execution is not accurate.')
+            elif mine:
                 self._release_btn.setToolTip(
                     "Release this claimed task: records outcome=failed with the note "
                     "'released by owner without execution'. Permanent."
@@ -293,6 +296,10 @@ class _WakeRow(QFrame):
         # known (constructor runs update_wake before the panel knows its
         # session id) — the Release button must not stay wrong.
         self._update_release_button(getattr(self, "_last_wake", {}))
+
+    def set_prime_tracked(self, tracked: bool) -> None:
+        self._prime_tracked = bool(tracked)
+        self._update_release_button(getattr(self, '_last_wake', {}))
 
     def set_task(self, task: dict[str, Any]) -> None:
         """Attach the relay's task record (from the claim response)."""
@@ -353,6 +360,8 @@ class _WakeRow(QFrame):
         return box.exec() == QMessageBox.StandardButton.Yes
 
     def _on_release_clicked(self) -> None:
+        if self._prime_tracked:
+            return
         self.dialog_open = True
         try:
             confirmed = self._confirm_release()
@@ -360,6 +369,8 @@ class _WakeRow(QFrame):
             self.dialog_open = False
         if not confirmed:
             return
+        if self._prime_tracked:
+            return  # the nested dialog may have delivered a new Prime receipt
         self.release_requested.emit(self._wake_id, self._task_ref)
 
     def _confirm_release(self) -> bool:
@@ -394,6 +405,7 @@ class WireWakePanel(QWidget):
         self._expanded = False
         self._wakes: dict[str, dict[str, Any]] = {}
         self._rows: dict[str, _WakeRow] = {}
+        self._execution_tasks: set[str] = set()
         self._order: list[str] = []  # display order, newest-active first
         self._hidden_count = 0
         self._session: dict[str, Any] | None = None
@@ -484,6 +496,11 @@ class WireWakePanel(QWidget):
         for row in self._rows.values():
             row.set_current_session(sid)
         self._refresh_strip()
+
+    def set_execution_tasks(self, task_refs) -> None:
+        self._execution_tasks = set(task_refs)
+        for row in self._rows.values():
+            row.set_prime_tracked(row._task_ref in self._execution_tasks)
 
     def _current_session_id(self) -> str | None:
         if isinstance(self._session, dict):
@@ -586,6 +603,7 @@ class WireWakePanel(QWidget):
     def _insert_row(self, wake_id: str, wake: dict[str, Any]) -> None:
         row = _WakeRow(wake, self._colors)
         row.set_current_session(self._current_session_id())
+        row.set_prime_tracked(row._task_ref in self._execution_tasks)
         row.ack_requested.connect(self.ack_requested)
         row.claim_requested.connect(self.claim_requested)
         row.release_requested.connect(self.release_requested)

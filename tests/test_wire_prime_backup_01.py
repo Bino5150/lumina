@@ -45,3 +45,47 @@ def test_real_export_then_restore_preserves_populated_prime_intake(source, targe
     assert restored.get(ids[0])["source"]["owner"] is False
     assert restored.get(ids[0])["state"] == "needs_review"
     assert restored.get(ids[1])["state"] == "dismissed"
+
+
+def test_real_agent_backup_preserves_execution_and_full_outcome_receipt(source, target, tmp_path):
+    import json
+    from comms.wire_prime_execution_store import PrimeExecutionStore
+    from comms.wire_prime_execution import PrimeExecution
+    from test_wire_prime_dispatch_01 import Wire, enqueue, report
+    data, _ = source
+    prefs_path = data / 'memory/prefs.json'
+    prefs = json.loads(prefs_path.read_text())
+    prefs['wire_prime_execution'] = True
+    prefs_path.write_text(json.dumps(prefs))
+    store = PrimeExecutionStore(data / 'memory/lumina.db')
+    wire = Wire(tmp_path / 'relay')
+    enqueue(store, wire)
+    engine = PrimeExecution(store, wire, enabled=lambda: True,
+                            session_id=lambda: 'prime-session', artifact_dir=tmp_path/'reports')
+    execution = engine.tick(idle=True)
+    engine.started(execution, chat_id=42)
+    engine.root_finished(execution, report())
+    engine.tick(idle=True)
+    before, events = store.execution_get(execution.execution_id), store.events(execution.execution_id)
+    assert before['phase'] == 'finished'
+    with closing(sqlite3.connect(store.path)) as conn:
+        assert restore_engine._non_literal_defaults(conn) == []
+    archive = _build_v2(source, tmp_path / 'prime-execution-export.zip')
+    restored_data, install = target
+    plan, receipt = restore(archive, restored_data, install)
+    assert plan['status'] == 'ready'
+    assert restore_engine.verify_restored_root(restored_data, receipt)['passed'] is True
+    restored = PrimeExecutionStore(restored_data / 'memory/lumina.db')
+    assert restored.execution_get(execution.execution_id) == before
+    assert restored.events(execution.execution_id) == events
+    assert restored.execution_get(execution.execution_id)['details']['full_report']['response'] == report()
+    assert 'wire_prime_execution' not in json.loads((restored_data/'memory/prefs.json').read_text())
+    engine.close()
+
+
+def test_prime_execution_activation_is_classified_installation_local():
+    import json
+    from core import agent_backup_export
+    cleaned, counts = agent_backup_export._scrub_preferences_counts(b'{"wire_prime_execution":true}')
+    assert 'wire_prime_execution' not in json.loads(cleaned)
+    assert counts == {'omitted': 1, 'unclassified': 0, 'destination_local': 1}

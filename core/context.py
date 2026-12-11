@@ -153,7 +153,9 @@ class ContextManager:
         elif attachments:
             parts = [{"type": "text", "text": content}] if content else []
 
-        if source != "OWNER_DIRECT":
+        # A resolved Wire assignment is instruction, with distinct provenance;
+        # its evidence attachments still take the ordinary data path below.
+        if source not in {"OWNER_DIRECT", "WIRE_OWNER_ASSIGNMENT"}:
             self._untrusted_content_seen = True
             bracket_part = {"type": "text", "text": _provenance_bracket(source)}
             if parts is not None:

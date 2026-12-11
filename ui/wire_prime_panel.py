@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
 class WirePrimePanel(QWidget):
     stage_requested = Signal(str)
     dismiss_requested = Signal(str)
+    retry_requested = Signal(str)
+    executions_refreshed = Signal(object)
 
     def __init__(self, store, colors, parent=None):
         super().__init__(parent)
@@ -67,6 +69,10 @@ class WirePrimePanel(QWidget):
     def refresh(self):
         try:
             items, total = self.store.snapshot(limit=50)
+            diagnostics = self.store.diagnostics() if hasattr(self.store, 'diagnostics') else {}
+            executions = self.store.execution_list() if hasattr(self.store, 'execution_list') else []
+            by_task = {(row['relay_root'], row['task_ref']): row for row in executions}
+            by_intake = {row['intake_id']: row for row in executions}
         except Exception:
             # Keep already displayed requests; a locked DB must not look empty.
             self.summary.setText("Prime review — intake temporarily unavailable")
@@ -74,8 +80,10 @@ class WirePrimePanel(QWidget):
             self._fingerprint = None
             return
         self.setVisible(total > 0)
-        self.summary.setText(f"Prime review · {total} Wire request(s) awaiting review")
-        fingerprint = json.dumps([items, total], sort_keys=True)
+        self.executions_refreshed.emit(executions)
+        self.summary.setText(f"Prime intake · {total} retained Wire request(s)" if executions or diagnostics
+                             else f"Prime review · {total} Wire request(s) awaiting review")
+        fingerprint = json.dumps([items, total, diagnostics, executions], sort_keys=True)
         if fingerprint == self._fingerprint:
             return
         self._fingerprint = fingerprint
@@ -105,9 +113,30 @@ class WirePrimePanel(QWidget):
                               + "\n\nEvidence references (not opened):\n"
                               + "\n".join(request["evidence_refs"]))
             box.addWidget(text)
-            status = QLabel("Forwarded for review; no tool work executed. "
+            execution = by_intake.get(item['intake_id']) or by_task.get((item['relay_root'], request.get('task_ref')))
+            diagnostic = diagnostics.get(item['intake_id'])
+            status_text = None
+            if execution is not None:
+                canonical = json.loads(execution['source_json'])
+                descriptor = json.loads(execution['descriptor_json'])
+                text.setPlainText('Canonical owner task instruction:\n' + canonical['body']
+                                  + '\n\nForwarded request data (does not replace the owner task):\n'
+                                  + request['summary'] + '\n\n' + request['requested_action']
+                                  + '\n\nEvidence references (not opened):\n' + '\n'.join(request['evidence_refs']))
+                details = execution['details']
+                status_text = ('Task ' + execution['task_ref'] + ': ' + descriptor['title']
+                               + '\nPrime execution · ' + execution['phase'] + ' · attempt ' + execution['attempt_id']
+                               + '\n' + str(details.get('note') or details.get('delivery_error')
+                                              or details.get('artifact') or ''))
+                if details.get('full_report'):
+                    status_text += '\n' + details['full_report']['report']['summary']
+                if execution['phase'] not in {'finished', 'failed', 'interrupted', 'unknown'}:
+                    status_text += '\nRetained attempt; never replayed after a restart. A previous-session attempt may need owner reconciliation.'
+            elif diagnostic is not None:
+                status_text = ('Needs Bino: ' if diagnostic['state'] == 'needs_bino' else 'Unavailable: ') + diagnostic['note']
+            status = QLabel(status_text or ("Forwarded for review; no tool work executed. "
                             + ("Wire receipt pending." if item["ack_message_id"] is None
-                               else f"Wire receipt #{item['ack_message_id']}."))
+                               else f"Wire receipt #{item['ack_message_id']}.")))
             status.setTextFormat(Qt.TextFormat.PlainText)
             status.setWordWrap(True)
             box.addWidget(status)
@@ -118,6 +147,11 @@ class WirePrimePanel(QWidget):
             stage.clicked.connect(lambda checked=False, key=item["intake_id"]:
                                   self.stage_requested.emit(key))
             buttons.addWidget(stage)
+            if diagnostic is not None and execution is None:
+                retry = QPushButton('Retry grant lookup')
+                retry.setToolTip('Recheck the existing assignment. Never replays an execution attempt.')
+                retry.clicked.connect(lambda checked=False, key=item['intake_id']: self.retry_requested.emit(key))
+                buttons.addWidget(retry)
             dismiss = QPushButton("Dismiss from intake")
             dismiss.setToolTip("Dismiss this GUI item only; records no execution outcome on Wire.")
             dismiss.clicked.connect(lambda checked=False, key=item["intake_id"]:

@@ -7,7 +7,7 @@ Settings is a tabbed panel (`ui/settings/panel.py`). Current tabs, in order:
 | ⚙ General | Backend selection, reasoning effort, context limits, agent rounds and tool-call limits (see below), context compaction, dreaming toggles, global agent behavior prompt, and the backend-specific **ChatGPT Plan** account and model controls (see below) |
 | 👤 User Profile | Your own bio and Lumina's curated notes about you — see [My Human](memory.md#my-human) |
 | 🎭 Personas | Create/edit/import/export personas — see [Personas & Skills](personas-and-skills.md) |
-| 📡 Communications | Telegram, Discord, the optional AIvengers Wire wake listener and Wire conversations, and your public bio — see [Channels](channels.md) |
+| 📡 Communications | Telegram, Discord, the optional AIvengers Wire wake listener, Wire conversations and Prime owner assignments, and your public bio — see [Channels](channels.md) |
 | 🧠 Memory | Browse/edit flat memory and MemPalace entries; separate Legacy Backup, eligibility-gated Verified Agent Backup, and acknowledged Incomplete State Export — see [Agent Backup](agent-backup.md) |
 | 📚 Knowledge | Browse/edit Knowledge Base entries |
 | 🧩 Skills | Browse Lumina's procedural skills — see [Personas & Skills](personas-and-skills.md#skills) |
@@ -90,6 +90,17 @@ Every refusal, warning and stop is recorded in the Flight Recorder
 `breaker.warning`, `breaker.tripped`), and each model response records
 which provider served it and how it ended (`provider.response`), so a bad
 run can be traced to its source.
+
+## Wire Prime owner assignments
+
+The separate **Wire Prime owner assignments** switch is off by default. Enabling
+also turns on the Wake listener. It permits real Prime tools for canonical owner
+task cards addressed to Lumina; anything using that local owner credential can
+issue them. Peer requests stay in review. Turning execution off refuses further
+admissions; use normal Stop controls for cooperative cancellation. See the
+[execution, capability and recovery contract](channels.md#gui-prime-owner-assignments-experimental-default-off).
+Owner task discovery works with Wire conversations off and does not consume its
+attention-turn allowance. This policy adds no spending, job or continuation cap.
 
 ## Wire conversation limits
 

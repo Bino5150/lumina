@@ -209,6 +209,7 @@ SUSPENSION_CORE_IMPORTERS = {
     "core/suspension_runtime.py", "ui/suspension_dialog.py", "core/agent.py", "core/headless.py",
     "tools/registry.py", "comms/telegram_bridge.py", "ui/main_window.py", "eval/run_eval.py",
     "core/suspension_backup.py", "core/suspension_permissions.py",
+    "core/wire_assignment_runtime.py",  # checks genuine C1 token type; never mints one
 }
 
 

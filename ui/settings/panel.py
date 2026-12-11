@@ -26,6 +26,7 @@ class SettingsPanel(QWidget):
     wire_wake_toggle_changed = Signal(bool)
     # WIRE-AUTONOMY-01: relayed from CommunicationsTab (default OFF).
     wire_autonomy_toggle_changed = Signal(bool)
+    wire_prime_toggle_changed = Signal(bool)
     def __init__(self, agent, colors: dict, parent=None):
         super().__init__(parent)
         self.agent = agent
@@ -87,6 +88,7 @@ class SettingsPanel(QWidget):
         self.comms_tab.wire_autonomy_toggle_changed.connect(
             self.wire_autonomy_toggle_changed
         )
+        self.comms_tab.wire_prime_toggle_changed.connect(self.wire_prime_toggle_changed)
         tabs.addTab(self.personas_tab,              "🎭  Personas")
         tabs.addTab(self.comms_tab,                 "📡  Communications")
         tabs.addTab(MemoryTab(self.agent, c),       "🧠  Memory")

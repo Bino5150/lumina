@@ -179,20 +179,21 @@ class TestDefaultOffActivation:
     def test_no_new_module_routes_claim_outside_the_reviewed_surface(self):
         """NEWF guard (Sonnet): the R2 claim-caller scan covered tools/*.py
         only; a new core/ module wrapping claim_wake would pass 59/59. The
-        whole product tree is scanned: only the listener (defines the
-        owner-only action), the client (transport), and the window wiring
-        (exactly-once, checked by its own test) may reference claim."""
+        whole product tree is scanned. Prime execution adds one reviewed
+        coordinator for canonical owner assignments, separate from the
+        listener's manual coordination action. Behavioral policy, custody
+        and exactly-once guards live in test_wire_prime_dispatch_01.py."""
         allowed = {
-            "wire_wake_listener.py",   # defines the owner-only action
-            "aivengers_wire.py",       # defines the client transport method
-            "main_window.py",          # exactly-once checked by its own test
+            "comms/wire_wake_listener.py",  # owner-only manual action
+            "ui/main_window.py",           # exactly-once panel wiring
+            "comms/wire_prime_execution.py",  # canonical owner-assignment coordinator
         }
         offenders = []
         for base in (REPO_ROOT / "core", REPO_ROOT / "comms", REPO_ROOT / "ui"):
             if not base.is_dir():
                 continue
             for path in base.rglob("*.py"):
-                if path.name in allowed:
+                if path.relative_to(REPO_ROOT).as_posix() in allowed:
                     continue
                 text = path.read_text(errors="replace")
                 if "claim_wake" in text or "WireWakeListener(" in text:
@@ -201,6 +202,19 @@ class TestDefaultOffActivation:
             "new module routes claim/listener outside the reviewed surface: "
             f"{offenders}"
         )
+        coordinator = ast.parse((REPO_ROOT / "comms/wire_prime_execution.py").read_text())
+        callers = []
+        for cls in coordinator.body:
+            if isinstance(cls, ast.ClassDef):
+                for method in cls.body:
+                    if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        for node in ast.walk(method):
+                            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                                    and node.func.attr == "claim_wake"):
+                                callers.append((cls.name, method.name))
+        assert callers == [("PrimeExecution", "_claim")]
+        assert sum(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr == "claim_wake" for node in ast.walk(coordinator)) == 1
 
 
 class TestPanelInjectionSafety:

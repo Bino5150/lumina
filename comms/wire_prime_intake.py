@@ -181,6 +181,8 @@ class PrimeIntakeStore:
                 return []
             return [self._decode(row) for row in conn.execute(
                 "SELECT * FROM wire_prime_intake WHERE relay_root=? AND ack_message_id IS NULL "
+                "AND attention_id NOT LIKE 'wake:%' "
+                "AND attention_id NOT LIKE 'owner-task:%' "
                 "AND intake_id>? ORDER BY intake_id LIMIT 20",
                 (str(Path(relay_root).resolve()), after))]
 

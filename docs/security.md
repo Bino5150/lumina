@@ -143,6 +143,16 @@ Prime keeps it in the untrusted attachment path, preserves the owner's typed
 instruction, and never starts a turn by itself. Dismissing an intake item is a
 local GUI action, not a task completion or cancellation on the relay.
 
+The separate **Wire Prime owner assignments** desktop policy is off by default.
+When enabled, the canonical direct owner task card (matching source id, creator,
+explicit Lumina assignee and live exclusive claim) authorizes actual Prime work.
+A peer/model-authored reference is insufficient. Anything with the local owner
+credential can issue such tasks, including agents. This is the trusted same-user
+model, not an OS sandbox against local shell/file access. Per-admission current
+custody checks, a dedicated carried suspension scope, normal Stop/Pulse rules,
+truthful child outcomes and no restart replay apply. See the
+[capability and recovery contract](channels.md#gui-prime-owner-assignments-experimental-default-off).
+
 **Support diagnostics:** Settings → About exports a separate, local ZIP with
 fixed diagnostic categories, numeric measurements and per-export identifier
 references. It excludes Recorder message text, prompts, tool arguments/results,

@@ -903,10 +903,13 @@ def _suspend_scope(agent, trigger, evidence: dict, *, turn_id=None, chat_id=None
     return outcome
 
 
-def _admit_suspension_turn(agent, explicit):
+def _admit_suspension_turn(agent, explicit, *, source=None):
     """chat()'s turn admission: (token, None) or (None, SuspensionRefused).
     See chat()'s docstring for the resolution order."""
     try:
+        wire_token = getattr(agent, '_wire_execution_token', None)
+        if wire_token is not None and explicit is None and suspension_runtime.inherited() is None:
+            raise suspension_runtime.missing_lineage_refusal()
         if explicit is not None:
             token = suspension_runtime.resolve(explicit)
         else:
@@ -917,6 +920,11 @@ def _admit_suspension_turn(agent, explicit):
                     token = suspension_runtime.resolve(None)   # raises: no lineage
                 else:
                     token = suspension_runtime.capture(scope)
+        from core import wire_assignment_runtime as wire
+        if wire_token is not None and token is not wire_token:
+            raise suspension_runtime.missing_lineage_refusal()
+        if source == wire.SOURCE and (token.scope != wire.SCOPE or wire.binding_for(token) is None):
+            raise suspension_runtime.missing_lineage_refusal()
         suspension_runtime.verify(token)
     except suspension_runtime.SuspensionRefused as refused:
         return None, refused
@@ -3138,7 +3146,7 @@ class LuminaAgent:
             source, chat_id = record.source, record.chat_id
             suspension_token = record.suspension_token
             reasoning_effort = record.reasoning_effort
-        token, refused = _admit_suspension_turn(self, suspension_token)
+        token, refused = _admit_suspension_turn(self, suspension_token, source=source)
         if refused is not None:
             _set_turn_outcome(self, "suspended")
             _fr_machine(self, "turn.refused", chat_id=chat_id, severity="warning",
@@ -3156,6 +3164,12 @@ class LuminaAgent:
         # LuminaAgent always has the attribute.
         if getattr(self, "owner", True) is False:
             source = "EXTERNAL_CHANNEL_INBOUND"
+        elif source == "OWNER_DIRECT":
+            # A nested trusted helper may omit source=. Carried assignment
+            # lineage still cannot acquire physical owner-turn semantics.
+            from core import wire_assignment_runtime as wire
+            if token.scope == wire.SCOPE:
+                source = wire.SOURCE
 
         # CODING-06A2: getattr-guarded, same reason as every other fake-self
         # compatibility check in this method — lightweight test stand-ins

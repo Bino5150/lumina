@@ -348,6 +348,10 @@ def _watch_job(job: "_Job"):
     _safe_close_stdin(job)
     emergency_stop.end_persistent_execution(job.lease_id)
     _release_slot()
+    from core import wire_assignment_runtime as wire_assignment
+    state = ('cancelled' if job.stop_reason else 'success' if job.returncode == 0 else 'error')
+    wire_assignment.observe_work('process', job.process_id, state,
+                                 {'status': job.status, 'returncode': job.returncode})
     job.completion_event.set()
 
 
@@ -384,13 +388,21 @@ def _launch_validated(*, command, argv, cwd, env, channel_id, provenance,
 
     job = None
     lease_id = None
+    process_id = None
+    from core import suspension_runtime, wire_assignment_runtime as wire_assignment
+    token = suspension_runtime.inherited()
+    bound = wire_assignment.binding_for(token)
     try:
+        if bound is not None or getattr(token, 'scope', None) == wire_assignment.SCOPE:
+            suspension_runtime.verify(token)
         try:
             epoch = emergency_stop.capture_epoch_for_new_work()
         except emergency_stop.EmergencyStopError as e:
             raise LaunchRefused(str(e)) from e
 
         process_id = _generate_process_id()
+        if not wire_assignment.observe_work('process', process_id, 'running', token=token):
+            raise LaunchRefused('Wire execution receipt could not be saved; no process started.')
 
         try:
             lease_id = emergency_stop.begin_persistent_execution(
@@ -426,6 +438,8 @@ def _launch_validated(*, command, argv, cwd, env, channel_id, provenance,
         return process_id
 
     except Exception:
+        if process_id is not None and job is None:
+            wire_assignment.observe_work('process', process_id, 'error', {'status': 'launch_failed'})
         if job is None:
             if lease_id is not None:
                 emergency_stop.end_persistent_execution(lease_id)

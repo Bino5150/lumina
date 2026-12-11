@@ -7,6 +7,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import config
 from core import persistence, wire_seat_gate
+from comms.wire_prime_execution import PREF_ENABLED as WIRE_PRIME_PREF
 
 from ._widgets import _sec, _lbl, _te, _le, _btn, make_round_pixmap, _scroll_wrap, ButtonFeedback, safe_error_detail
 
@@ -23,6 +24,7 @@ class CommunicationsTab(QWidget):
     # control; MainWindow performs the live start/stop and owns the runtime.
     wire_wake_toggle_changed = Signal(bool)
     wire_autonomy_toggle_changed = Signal(bool)
+    wire_prime_toggle_changed = Signal(bool)
 
     def __init__(self, agent, c: dict, parent=None):
         super().__init__(parent)
@@ -139,9 +141,29 @@ class CommunicationsTab(QWidget):
             "authority, even when they reference an owner-granted task. When "
             "on, Wire notifications appear in the inbox strip above the "
             "status bar; Ack records receipt, Claim takes coordination "
-            "custody of a task (never starts work). Off by default."
+            "custody only. With Prime owner assignments enabled below, a canonical "
+            "owner task card can separately start Prime work. Off by default."
         ))
         self._refresh_wire_wake_status()
+
+        prime_row = QHBoxLayout()
+        self.wire_prime_status = _lbl('', c)
+        prime_row.addWidget(self.wire_prime_status)
+        prime_row.addStretch()
+        self.wire_prime_toggle = _btn('Turn on', c, accent=True)
+        self.wire_prime_toggle.clicked.connect(self._toggle_wire_prime)
+        prime_row.addWidget(self.wire_prime_toggle)
+        layout.addLayout(prime_row)
+        layout.addWidget(self._wlbl(
+            'Run existing Wire owner assignments addressed to Lumina in GUI Prime, '
+            'with her normal tools. Anything using the local owner-role credential, '
+            'including another agent, can issue these assignments. Queues behind your current work, preserves your '
+            'draft, and reports actual outcomes. Peer requests need a linked owner '
+            'assignment; otherwise the intake says Needs Bino. Enabling also turns '
+            'on the Wake listener. Works with conversations off, independently of peer-chat pacing. '
+            'Turning off prevents further admissions; existing '
+            'work stops cooperatively through the normal Stop controls. Off by default.'))
+        self._refresh_wire_prime_status()
 
         # ── Wire autonomous conversations (WIRE-AUTONOMY-01) ──
         # DEFAULT OFF, one owner switch. When on: your next normal turn is told
@@ -391,6 +413,26 @@ class CommunicationsTab(QWidget):
         self._prefs = persistence.load()
         self.wire_wake_toggle_changed.emit(enabled)
         self._refresh_wire_wake_status()
+
+    def _toggle_wire_prime(self):
+        enabled = not bool(persistence.load().get(WIRE_PRIME_PREF, False))
+        if enabled and self._wire_seat_refused(self.wire_prime_status, self.wire_prime_toggle):
+            return
+        changes = {WIRE_PRIME_PREF: enabled}
+        if enabled:
+            changes['wire_wake_listener'] = True
+        persistence.update(changes)
+        self._prefs = persistence.load()
+        if enabled:
+            self.wire_wake_toggle_changed.emit(True)
+        self.wire_prime_toggle_changed.emit(enabled)
+        self._refresh_wire_prime_status()
+        self._refresh_wire_wake_status()
+
+    def _refresh_wire_prime_status(self):
+        enabled = bool(persistence.load().get(WIRE_PRIME_PREF, False))
+        self.wire_prime_status.setText('Wire Prime owner assignments: ON' if enabled else 'Wire Prime owner assignments: off')
+        self.wire_prime_toggle.setText('Turn off' if enabled else 'Turn on')
 
     def _toggle_wire_autonomy(self) -> None:
         """The owner's explicit Wire-conversations switch (default OFF).

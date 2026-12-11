@@ -434,6 +434,7 @@ class WireAutonomy:
         watch_timeout_ms: int = WATCH_TIMEOUT_MS,
         log: Callable[[str], None] | None = None,
         intake_store: PrimeIntakeStore | None = None,
+        prime_owner_route=None,
     ) -> None:
         self._client = client if client is not None else AivengersWireClient()
         self._turn_fn: TurnFn = turn_fn if turn_fn is not None else _default_turn
@@ -448,6 +449,7 @@ class WireAutonomy:
         self._watch_timeout_ms = watch_timeout_ms
         self._log = log or (lambda line: print(f"[WIRE-AUTONOMY] {line}", flush=True))
         self._prime_intake = intake_store if intake_store is not None else PrimeIntakeStore()
+        self._prime_owner_route = prime_owner_route
         self._prime_ack_after = ""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -610,8 +612,15 @@ class WireAutonomy:
                         event["attention_id"], self._consumer, lease_seconds=self._lease_seconds
                     )
                     if begin["begun"]:
-                        started += 1
-                        self._run_turn(begin["attention"], token, lease_clock)
+                        # A canonical owner task goes directly to Prime when
+                        # enabled. Its fixed forwarding receipt completes only
+                        # conversation delivery; the Wire task owns execution.
+                        routed = self._prime_owner_route(begin['attention']) if self._prime_owner_route else None
+                        if routed:
+                            self._post_prime_receipt(routed)
+                        else:
+                            started += 1
+                            self._run_turn(begin["attention"], token, lease_clock)
                     elif begin.get("refusal") == "rate_limited":
                         wait = begin.get("retry_after_seconds") or 60
                         self._retry_at = time.monotonic() + wait

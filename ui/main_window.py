@@ -35,7 +35,8 @@ from core.agent import TurnCancelled, is_error_response
 from comms.wire_wake_listener import WireWakeListener
 from ui.wire_panel import WireWakePanel
 from ui.wire_prime_panel import WirePrimePanel
-from comms.wire_prime_intake import PrimeIntakeStore
+from comms.wire_prime_execution_store import PrimeExecutionStore
+from ui.wire_prime_execution import PrimeExecutionController
 # WIRE-AUTONOMY-01: autonomous Wire conversations (owner toggle, default OFF).
 from comms.wire_autonomy import (
     PREF_ENABLED as WIRE_AUTONOMY_PREF,
@@ -413,6 +414,10 @@ class AgentWorker(QThread):
                 )
                 if self.offer_recovery and chat_accepts(self.agent, "offer_recovery"):
                     kwargs["offer_recovery"] = True
+            if getattr(self, 'wire_execution', None) is not None:
+                from core.wire_assignment_runtime import SOURCE
+                kwargs['source'] = SOURCE
+                self.agent._wire_execution_token = self.suspension_token
             runtime_token = getattr(
                 self.agent, "_telegram_origin_runtime_token", None,
             )
@@ -420,6 +425,8 @@ class AgentWorker(QThread):
                 result = self.agent.chat(user_input, **kwargs)
             self._flush_think()
             self._flush_resp()
+            self.turn_outcome = getattr(self.agent, '_turn_outcome', None)
+            self.turn_failure_class = getattr(self.agent, '_turn_failure_class', None)
             self.signals.finished.emit(result)
         except TurnCancelled as e:
             self._flush_think()
@@ -430,6 +437,9 @@ class AgentWorker(QThread):
             )
         except Exception as e:
             self.signals.error.emit(str(e))
+        finally:
+            if getattr(self, 'wire_execution', None) is not None:
+                self.agent._wire_execution_token = None
 
 
 # ── Sidebar helpers ────────────────────────────────────────────────────────────
@@ -807,7 +817,7 @@ class LuminaWindow(QMainWindow):
         listener.signals.wake_action_result.connect(self.wire_panel.apply_action_result)
         self.wire_panel.ack_requested.connect(listener.ack_wake)
         self.wire_panel.claim_requested.connect(listener.claim_wake)
-        self.wire_panel.release_requested.connect(listener.release_task)
+        self.wire_panel.release_requested.connect(self._release_wire_coordination_task)
         listener.start()
 
     def _wire_seat_allowed(self) -> bool:
@@ -866,7 +876,8 @@ class LuminaWindow(QMainWindow):
     def _wire_agent_busy(self) -> bool:
         """Idle gate for the consumer thread: the GUI agent is mid-turn."""
         worker = getattr(self, "worker", None)
-        return worker is not None and worker.isRunning()
+        return ((worker is not None and worker.isRunning())
+                or getattr(getattr(self, '_wire_prime_execution', None), 'active', None) is not None)
 
     def _refresh_wire_autonomy_connection_status(self) -> None:
         """Display only: connection degradation never controls ordinary notices."""
@@ -881,7 +892,8 @@ class LuminaWindow(QMainWindow):
         if not self._wire_seat_allowed():
             return  # W-B1: this data root may not use the Wire seat
         autonomy = WireAutonomy(is_busy=self._wire_agent_busy,
-                                intake_store=self._wire_prime_store)
+                                intake_store=self._wire_prime_store,
+                                prime_owner_route=self._wire_prime_execution.engine.accept_owner_event)
         if fresh or autonomy.watermark() is None:
             # GUI thread: a short per-round timeout so a dead relay cannot
             # hold the window; records the activation watermark.
@@ -932,6 +944,22 @@ class LuminaWindow(QMainWindow):
                 print(f"[WIRE-PRIME] dismiss failed: {type(exc).__name__}", flush=True)
         threading.Thread(target=run, name="wire-prime-dismiss", daemon=True).start()
 
+    def _release_wire_coordination_task(self, wake_id: str, task_ref: str) -> None:
+        """Legacy Release may assert no execution only without a Prime receipt."""
+        try:
+            execution = getattr(self, '_wire_prime_execution', None)
+            if execution is not None and not execution.may_release_without_execution(task_ref):
+                self.chat_widget.add_operator_message(
+                    'Prime tracks this task. Use Stop for running work or cancel it with the owner Wire seat; '
+                    'release-without-execution would be inaccurate.')
+                return
+        except Exception:
+            self.chat_widget.add_operator_message('Cannot verify that this task has not executed; no release was sent.')
+            return
+        listener = getattr(self, '_wire_listener', None)
+        if listener is not None:
+            listener.release_task(wake_id, task_ref)
+
     def _wire_unread_attachment(self):
         """Unread Wire messages for THIS normal turn, or None. Never raises.
 
@@ -968,6 +996,9 @@ class LuminaWindow(QMainWindow):
 
     def _on_wire_wake_event(self, event) -> None:
         self.wire_panel.apply_wake_event(event)
+        execution = getattr(self, '_wire_prime_execution', None)
+        if execution is not None:
+            execution.engine.offer_wake(event)
         self._refresh_wire_admission_note()
 
     def _refresh_wire_admission_note(self) -> None:
@@ -975,6 +1006,9 @@ class LuminaWindow(QMainWindow):
         self.wire_panel.set_admission_note(wire_admission_note())
 
     def closeEvent(self, event):
+        execution = getattr(self, '_wire_prime_execution', None)
+        if execution is not None:
+            execution.close()
         listener = getattr(self, "_suspension_listener", None)
         if listener is not None:
             suspension_runtime.remove_listener(listener)
@@ -1198,10 +1232,15 @@ class LuminaWindow(QMainWindow):
         self._wire_autonomy: WireAutonomy | None = None
         self._wire_unread_pending = None
 
-        self._wire_prime_store = PrimeIntakeStore()
+        self._wire_prime_store = PrimeExecutionStore()
         self.wire_prime_panel = WirePrimePanel(self._wire_prime_store, COLORS)
         self.wire_prime_panel.stage_requested.connect(self._stage_wire_prime_review)
         self.wire_prime_panel.dismiss_requested.connect(self._dismiss_wire_prime_review)
+        self._wire_prime_execution = PrimeExecutionController(self, self._wire_prime_store)
+        self.wire_prime_panel.retry_requested.connect(self._wire_prime_execution.retry)
+        self.wire_prime_panel.executions_refreshed.connect(self._wire_prime_execution.protect_execution_rows)
+        self.settings_panel.wire_prime_toggle_changed.connect(
+            lambda enabled: self._wire_prime_execution.tick())
 
         main.addWidget(self.chat_widget, 1)
         main.addWidget(self.settings_panel, 1)
@@ -2758,6 +2797,8 @@ class LuminaWindow(QMainWindow):
         """Admit one Telegram reply through the existing foreground queue."""
         if self._telegram_active_dispatch is not None:
             return
+        if getattr(getattr(self, '_wire_prime_execution', None), 'active', None) is not None:
+            return
         if self.worker is not None and self.worker.isRunning():
             return
         if self._manual_compaction_thread is not None:
@@ -2882,7 +2923,8 @@ class LuminaWindow(QMainWindow):
             QTimer.singleShot(0, lambda text=text: self.chat_widget.input.setPlainText(text))
             return
 
-        if self.worker is not None and self.worker.isRunning():
+        if ((self.worker is not None and self.worker.isRunning())
+                or getattr(getattr(self, '_wire_prime_execution', None), 'active', None) is not None):
             self.chat_widget.add_operator_message(
                 "Main turn is still running. Use /status, /btw <question>, or /stop; your message was not sent."
             )
@@ -3232,6 +3274,10 @@ class LuminaWindow(QMainWindow):
         if route is None:
             return
         try:
+            if getattr(getattr(self, '_wire_prime_execution', None), 'active', None) is not None:
+                route.broker.cancel_review(delivery, self)
+                self.chat_widget.add_operator_message('Wire assignment blocked: this action needs your desktop review.')
+                return
             agent, chat = route.broker.review_scope(delivery, self)
             if agent is not self.agent or chat != self._current_chat_id:
                 route.broker.cancel_review(delivery, self)
@@ -3413,6 +3459,9 @@ class LuminaWindow(QMainWindow):
                                               "attempt": recovery.record.next_attempt}}
             save_chat_message(self._current_chat_id, "assistant", response, metadata=metadata)
             self._refresh_chat_list()
+            execution = getattr(self, '_wire_prime_execution', None)
+            if execution is not None and execution.finish(response):
+                return  # assignment host owns outcome/restore; no auto-name or replay offer
             # A failed turn returns its error as plain response text instead
             # of raising (see core/agent.py chat()/_stream_final()) — it's
             # still saved above so the failure is visible in history, but it
@@ -3436,6 +3485,11 @@ class LuminaWindow(QMainWindow):
                     self._auto_name_chat(self._current_chat_id, user_msgs[0], response)
             self._maybe_compact(self._current_chat_id)
 
+
+        if not response:
+            execution = getattr(self, '_wire_prime_execution', None)
+            if execution is not None:
+                execution.finish(response)
 
     def _on_cancelled(self, partial_response: str,
                       persist_partial_response: bool = True):
@@ -3484,6 +3538,9 @@ class LuminaWindow(QMainWindow):
             telegram_reply = partial_response or "[Lumina origin turn cancelled.]"
             complete_telegram(telegram_reply)
         self.chat_widget.add_operator_message(stop_completed_notice(detail))
+        execution = getattr(self, '_wire_prime_execution', None)
+        if execution is not None:
+            execution.finish(partial_response, cancelled=True)
 
     def _on_error(self, error: str):
         self._wire_unread_pending = None  # the turn failed: its Wire notice stays uncommitted
@@ -3499,6 +3556,9 @@ class LuminaWindow(QMainWindow):
         complete_telegram = getattr(self, "_complete_telegram_origin", None)
         if complete_telegram is not None:
             complete_telegram(f"[Lumina error: {error}]")
+        execution = getattr(self, '_wire_prime_execution', None)
+        if execution is not None:
+            execution.finish('', error=error)
 
     # ── TURN-RECOVERY-UI-01: native "Continue interrupted turn" ──
 

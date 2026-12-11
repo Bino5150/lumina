@@ -215,12 +215,13 @@ _DROP_PREFS = frozenset({
 # belong to the installation that holds the Wire seat, so they are never
 # archived and never restored. Absent means OFF (comms/wire_autonomy.py
 # PREF_ENABLED; ui/main_window.py _wire_wake_enabled), so a recovered
-# installation starts with Wire autonomy and the wake listener off, and
-# enabling either later captures a fresh activation watermark. Any other
+# installation starts with all three Wire controls off. Conversations
+# capture a fresh activation watermark; Prime never replays saved attempts. Any other
 # wire_* key stays unclassified: this list is exact, not a prefix rule.
 _DESTINATION_LOCAL_PREFS = frozenset({
     "wire_autonomy", "wire_autonomy_watermark", "wire_autonomy_spend",
     "wire_autonomy_tokens_per_hour", "wire_autonomy_tokens_per_day", "wire_wake_listener",
+    "wire_prime_execution",
 })
 
 
