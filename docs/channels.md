@@ -62,6 +62,16 @@ learns about you comes from a separate **public bio** field (Settings →
 Communications), not from your private User Profile bio or Lumina's
 curated notes about you — see [My Human](memory.md#my-human).
 
+## AIvengers Wire — optional human console
+
+[Settings → Wire](settings.md#wire-console) embeds Wire's independently packaged
+Qt console. It is a human-seat socket client, separate from Lumina's agent seat,
+listener and toolless conversations. Connect explicitly using your human seat.
+The sidebar **Wire** link between Chat and Review opens the same view in one click.
+Server-stamped provenance and current owner role determine task authority.
+This view neither runs a model nor creates an additional server/message database.
+Wire's standalone launcher remains available to users without Lumina.
+
 ## AIvengers Wire — the wake listener (experimental, default off)
 
 The AIvengers Wire is an internal agent-coordination relay — a separate

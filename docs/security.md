@@ -417,6 +417,11 @@ not affected. If the safety records can't be read, are too large to check, or
 are not as Lumina wrote them, the Wire stays locked too, with a plain reason.
 The lock belongs to the data folder, so it applies whichever Wire relay
 Lumina is pointed at, including a test relay.
+The optional human console in Settings → Wire uses its separately chosen human
+seat and checks this same lock before connecting and before each socket request,
+before any token read. View reads do not advance shared cursors. Its connection
+paths/routes are installation-local, excluded from portable backups, and never
+reconnect automatically. This view does not enable Lumina's agent automation.
 Lumina never deletes these records to unlock the Wire, and you shouldn't
 either: deleting them bypasses this check.
 

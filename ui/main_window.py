@@ -1006,6 +1006,14 @@ class LuminaWindow(QMainWindow):
         self.wire_panel.set_admission_note(wire_admission_note())
 
     def closeEvent(self, event):
+        settings = getattr(self, 'settings_panel', None)
+        prepare_close = getattr(settings, 'prepare_close', None)
+        if prepare_close is not None and not prepare_close():
+            event.ignore()
+            return
+        shutdown = getattr(settings, 'shutdown', None)
+        if shutdown is not None:
+            shutdown()
         execution = getattr(self, '_wire_prime_execution', None)
         if execution is not None:
             execution.close()
@@ -1201,6 +1209,9 @@ class LuminaWindow(QMainWindow):
         self.settings_panel.backend_connection_changed.connect(
             self._on_backend_connection_changed
         )
+        wire_view_selected = getattr(self.settings_panel, 'wire_view_selected', None)
+        if wire_view_selected is not None:
+            wire_view_selected.connect(self._on_settings_page_selected)
         # WIRE-WAKE-01 W1 (R2/B3): the Settings toggle owns the live
         # start/stop; the startup gate above only reads the persisted pref.
         self.settings_panel.wire_wake_toggle_changed.connect(
@@ -1363,14 +1374,17 @@ class LuminaWindow(QMainWindow):
 
         self.btn_chat_nav = _nav_btn("💬", "Chat")
         self.btn_chat_nav.setChecked(True)
+        self.btn_wire_nav = _nav_btn("🔗", "Wire")
         self.btn_review_nav = _nav_btn("🔍", "Review")
         self.btn_settings_nav = _nav_btn("⚙", "Settings")
 
         self.btn_chat_nav.clicked.connect(lambda: self._show_panel("chat"))
+        self.btn_wire_nav.clicked.connect(lambda: self._show_panel("wire"))
         self.btn_review_nav.clicked.connect(lambda: self._show_panel("review"))
         self.btn_settings_nav.clicked.connect(lambda: self._show_panel("settings"))
 
         layout.addWidget(self.btn_chat_nav)
+        layout.addWidget(self.btn_wire_nav)
         layout.addWidget(self.btn_review_nav)
         layout.addWidget(self.btn_settings_nav)
         layout.addStretch()
@@ -1728,17 +1742,29 @@ class LuminaWindow(QMainWindow):
     # ── Panel switching ────────────────────────────────────────────────────────
 
     def _show_panel(self, panel: str):
+        select = getattr(self.settings_panel,
+                         'show_wire_tab' if panel == 'wire' else 'show_settings_tab', None)
+        if panel in ('wire', 'settings') and select is not None:
+            select()
         self.btn_chat_nav.setChecked(panel == "chat")
+        wire_button = getattr(self, 'btn_wire_nav', None)
+        if wire_button is not None:
+            wire_button.setChecked(panel == "wire")
         self.btn_review_nav.setChecked(panel == "review")
         self.btn_settings_nav.setChecked(panel == "settings")
         self.chat_widget.setVisible(panel == "chat")
         self.review_panel.setVisible(panel == "review")
-        self.settings_panel.setVisible(panel == "settings")
+        self.settings_panel.setVisible(panel in ("settings", "wire"))
         self.header_title.setText(
             config.AGENT_NAME if panel == "chat"
             else "Review" if panel == "review"
+            else "Wire" if panel == "wire"
             else "Settings"
         )
+
+    def _on_settings_page_selected(self, is_wire: bool):
+        if self.settings_panel.isVisible():
+            self._show_panel('wire' if is_wire else 'settings')
 
     def _on_backend_connection_changed(self):
         """UI-TRUST-01B: Settings live-applied a backend/model change.

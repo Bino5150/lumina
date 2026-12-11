@@ -368,7 +368,7 @@ def test_other_wire_keys_stay_unclassified():
 
 
 def test_installation_local_set_matches_the_wire_runtime_keys():
-    modules = ("comms/wire_autonomy.py", "comms/wire_prime_execution.py")
+    modules = ("comms/wire_autonomy.py", "comms/wire_prime_execution.py", "ui/settings/wire_tab.py")
     prefs = {node.value.value for path in modules
              for node in ast.parse((REPO / path).read_text()).body
              if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)

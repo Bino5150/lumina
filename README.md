@@ -180,6 +180,12 @@ bash start_lumina.sh              # launches desktop; selects ~/.local/share/lum
 On first launch, follow the [desktop safety setup](docs/upgrading.md#4-open-the-desktop-and-choose-the-right-safety-action).
 For an existing data folder, use the guide's explicit-folder launch instructions.
 
+To embed the independently usable AIvengers Wire console in **Settings → Wire**,
+install its optional, pinned component with
+`python -m pip install -r requirements-wire-console.txt`, then explicitly connect
+your enrolled human seat. See [Wire console settings](docs/settings.md#wire-console).
+Lumina's normal installation and agent Wire listener do not require this GUI extra.
+
 ## COMING SOON!
 
 Features in some stage of development & testing on the dev build, not yet merged into the public release:

@@ -209,3 +209,14 @@ jobs:
       # contract.
       - name: Run Qt test-window lifecycle guards (blocking)
         run: python -m pytest tests/test_pulse_qt_test_lifecycle_01_qt.py -v -rs -m "not castle_walls_evidence"
+
+      # Optional host integration uses the same published widget as Wire's
+      # standalone app. Install after prior guards so their minimal dependency
+      # environment stays unchanged. Missing Wire/Qt must fail this selection.
+      - name: Install published optional Wire console
+        run: pip install -r requirements-wire-console.txt
+
+      - name: Run embedded Wire console settings guards (blocking)
+        env:
+          LUMINA_REQUIRE_WIRE_CONSOLE: "1"
+        run: python -m pytest tests/test_settings_wire_console_01.py -v -rs -m "not castle_walls_evidence"

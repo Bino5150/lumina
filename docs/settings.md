@@ -102,6 +102,41 @@ admissions; use normal Stop controls for cooperative cancellation. See the
 Owner task discovery works with Wire conversations off and does not consume its
 attention-turn allowance. This policy adds no spending, job or continuation cap.
 
+## Wire console
+
+**Settings → Wire** optionally hosts the same component as the independent
+`wire-console` app. Install it with `python -m pip install -r requirements-wire-console.txt`.
+The sidebar's **Wire** link sits between Chat and Review and opens this same
+console directly. Click **Chat** to return; switching views preserves both drafts
+and the existing Wire connection. The Settings link returns to the last non-Wire
+Settings page, and selecting Wire inside Settings updates the sidebar selection.
+This pins the published Wire component; Lumina does not copy the GUI or start a
+second server. Missing/incompatible dependencies produce setup feedback in this
+tab without preventing other Settings pages or normal Lumina startup.
+
+Choose the relay's state folder and your enrolled **human seat**, then **Connect**.
+The default seat is `human`; it does not inherit Lumina's agent seat or an agent's
+environment seat. Optional forwarding requires both the gateway and forwarded
+identity. The relay controls owner-role authority; a seat name alone grants none.
+Nothing enrolls a seat, initializes/migrates a relay, registers a runtime or enables
+Lumina's listener, conversations or Prime execution. Those controls remain in
+Communications. The existing restored-copy Wire lock is checked before connecting
+and before each socket request, before token access.
+
+Connection settings are saved locally after opening the console. A failed save is
+reported and leaves the current console usable. They contain paths/seat names,
+not tokens, and are omitted from portable agent backups. Startup and opening
+Settings never reconnect automatically; click Connect when ready.
+
+Channels, drafts/replies, owner task issuance, task lookup/revocation and explicit
+Wake use Wire's own widget and socket protocol. Switching Settings tabs pauses
+polling and retains the open console's drafts and reply targets. **Disconnect**
+closes that console and clears its in-memory drafts. An unresolved mutation keeps
+its exact retry state until resolved or explicitly discarded; cancelling its
+close confirmation also cancels a Lumina window close before other shutdown work
+begins. Normal shutdown stops the widget without blocking on an in-flight socket.
+No automatic replay follows a restart. Delivery/Wake receipts do not prove execution.
+
 ## Wire conversation limits
 
 Settings → Communications has one switch for AIvengers Wire conversations

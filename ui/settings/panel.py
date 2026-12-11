@@ -14,6 +14,7 @@ from .scheduled_tasks_tab import ScheduledTasksTab
 from .about_tab import AboutTab
 from .chatgpt_plan_card import ChatGPTPlanCard
 from .coming_soon_tab import ComingSoonTab
+from .wire_tab import WireTab
 
 
 # ── Main Settings Panel ────────────────────────────────────────────────────────
@@ -27,6 +28,7 @@ class SettingsPanel(QWidget):
     # WIRE-AUTONOMY-01: relayed from CommunicationsTab (default OFF).
     wire_autonomy_toggle_changed = Signal(bool)
     wire_prime_toggle_changed = Signal(bool)
+    wire_view_selected = Signal(bool)
     def __init__(self, agent, colors: dict, parent=None):
         super().__init__(parent)
         self.agent = agent
@@ -39,6 +41,7 @@ class SettingsPanel(QWidget):
         layout.setSpacing(0)
 
         tabs = QTabWidget()
+        self.tabs = tabs
         tabs.setStyleSheet(f"""
             QTabWidget::pane {{
                 background: {self.colors['bg_deep']};
@@ -50,7 +53,7 @@ class SettingsPanel(QWidget):
                 color: {self.colors['text_muted']};
                 border: none;
                 border-bottom: 2px solid transparent;
-                padding: 10px 8px;
+                padding: 10px 4px;
                 font-size: 11px;
                 font-family: 'JetBrains Mono', monospace;
             }}
@@ -91,6 +94,8 @@ class SettingsPanel(QWidget):
         self.comms_tab.wire_prime_toggle_changed.connect(self.wire_prime_toggle_changed)
         tabs.addTab(self.personas_tab,              "🎭  Personas")
         tabs.addTab(self.comms_tab,                 "📡  Communications")
+        self.wire_tab = WireTab(self.agent, c)
+        tabs.addTab(self.wire_tab,                  "🔗  Wire")
         tabs.addTab(MemoryTab(self.agent, c),       "🧠  Memory")
         tabs.addTab(KnowledgeTab(self.agent, c),    "📚  Knowledge")
         tabs.addTab(SkillsTab(self.agent, c),       "🧩  Skills")
@@ -105,3 +110,24 @@ class SettingsPanel(QWidget):
         tabs.addTab(AboutTab(c),                    "✨  About")
 
         layout.addWidget(tabs)
+        self._last_settings_tab = self.general_tab
+        tabs.currentChanged.connect(self._page_changed)
+
+    def _page_changed(self, _index: int) -> None:
+        is_wire = self.tabs.currentWidget() is self.wire_tab
+        if not is_wire:
+            self._last_settings_tab = self.tabs.currentWidget()
+        self.wire_view_selected.emit(is_wire)
+
+    def show_wire_tab(self) -> None:
+        self.tabs.setCurrentWidget(self.wire_tab)
+
+    def show_settings_tab(self) -> None:
+        if self.tabs.currentWidget() is self.wire_tab:
+            self.tabs.setCurrentWidget(self._last_settings_tab)
+
+    def prepare_close(self) -> bool:
+        return self.wire_tab.prepare_close()
+
+    def shutdown(self) -> None:
+        self.wire_tab.shutdown()

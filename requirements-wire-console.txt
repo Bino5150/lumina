@@ -1,0 +1,3 @@
+# Optional Settings → Wire console. Wire remains usable without Lumina.
+# Published, CI-qualified Wire component; never resolve a floating branch.
+aivengers-wire[gui] @ git+https://github.com/Bino5150/AIvengers-wire.git@e5383bb49419af14017ead5afdab08767ad1097b
