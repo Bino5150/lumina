@@ -1,9 +1,11 @@
 """CODING-08A1 trusted Git review observation kernel test suite."""
 
+import io
 import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -524,11 +526,51 @@ def test_output_bounding_raises_on_overflow(repo_context, monkeypatch):
         gr._capture_changes(str(root))
 
 
+def _git_process_that_times_out(monkeypatch):
+    # A real `git status` may finish while the output-reader threads start,
+    # before Popen.wait(timeout=...) begins. A tiny timeout cannot guarantee
+    # TimeoutExpired. Drive that subprocess outcome explicitly instead.
+    class TimedOutGit:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"partial stdout")
+            self.stderr = io.BytesIO(b"partial stderr")
+            self.returncode = None
+            self.calls = []
+
+        def wait(self, timeout=None):
+            self.calls.append(("wait", timeout))
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(self.command, timeout)
+            assert self.calls[-2] == ("kill",), "timed-out child must be killed before reaping"
+            self.returncode = -9
+            return self.returncode
+
+        def kill(self):
+            self.calls.append(("kill",))
+
+    process = TimedOutGit()
+
+    def popen(command, **kwargs):
+        process.command = command
+        return process
+
+    monkeypatch.setattr(git_read, "subprocess", SimpleNamespace(
+        Popen=popen, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
+        TimeoutExpired=subprocess.TimeoutExpired,
+    ))
+    return process
+
+
 def test_time_bounding_raises_on_timeout(repo_context, monkeypatch):
-    root, identity = repo_context
-    monkeypatch.setattr(gr, "GIT_TIMEOUT_SECONDS", 0.0001)
-    with pytest.raises(gr.ReviewProbeError):
+    root, _identity = repo_context
+    process = _git_process_that_times_out(monkeypatch)
+    monkeypatch.setattr(gr, "GIT_TIMEOUT_SECONDS", 0.125)
+    with pytest.raises(gr.ReviewProbeError, match="Git probe timed out") as raised:
         gr._run_git(str(root), ["status", "--porcelain=v2", "-z"])
+    assert isinstance(raised.value.__cause__, git_read.GitReadError)
+    assert isinstance(raised.value.__cause__.__cause__, subprocess.TimeoutExpired)
+    assert process.calls == [("wait", 0.125), ("kill",), ("wait", None)]
+    assert process.returncode == -9
 
 
 def test_git_read_run_bounded_git_enforces_stdout_cap(repo_context):
@@ -539,10 +581,14 @@ def test_git_read_run_bounded_git_enforces_stdout_cap(repo_context):
         )
 
 
-def test_git_read_run_bounded_git_enforces_timeout(repo_context):
+def test_git_read_run_bounded_git_enforces_timeout(repo_context, monkeypatch):
     root, _identity = repo_context
-    with pytest.raises(git_read.GitReadError):
-        git_read.run_bounded_git(str(root), ["status"], timeout=0.0001)
+    process = _git_process_that_times_out(monkeypatch)
+    with pytest.raises(git_read.GitReadError, match="Git probe timed out") as raised:
+        git_read.run_bounded_git(str(root), ["status"], timeout=0.25)
+    assert isinstance(raised.value.__cause__, subprocess.TimeoutExpired)
+    assert process.calls == [("wait", 0.25), ("kill",), ("wait", None)]
+    assert process.returncode == -9
 
 
 # ===========================================================================
