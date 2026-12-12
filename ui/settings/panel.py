@@ -53,7 +53,7 @@ class SettingsPanel(QWidget):
                 color: {self.colors['text_muted']};
                 border: none;
                 border-bottom: 2px solid transparent;
-                padding: 10px 4px;
+                padding: 10px 2px;
                 font-size: 11px;
                 font-family: 'JetBrains Mono', monospace;
             }}

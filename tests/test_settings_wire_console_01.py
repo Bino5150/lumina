@@ -386,7 +386,9 @@ def test_main_window_startup_connects_settings_selection(qapp, monkeypatch):
         panel.deleteLater()
 
 
-def test_sidebar_wire_link_is_between_chat_and_review_and_reuses_console(qapp, relay, tmp_path, monkeypatch):
+@pytest.mark.parametrize("font_family", [None, "DejaVu Sans"],
+                         ids=["platform-font", "dejavu-fallback"])
+def test_sidebar_wire_link_is_between_chat_and_review_and_reuses_console(qapp, font_family, relay, tmp_path, monkeypatch):
     from ui.main_window import LuminaWindow
     monkeypatch.setattr(persistence, "PREFS_PATH", str(tmp_path / "prefs.json"))
     monkeypatch.setattr("ui.main_window.list_personas", lambda: [])
@@ -413,6 +415,15 @@ def test_sidebar_wire_link_is_between_chat_and_review_and_reuses_console(qapp, r
     window.chat_widget = QPlainTextEdit("Keep my chat draft")
     window.review_panel = QWidget()
     window.settings_panel = make_settings_panel(monkeypatch)
+    if font_family:
+        # Exercise wider fallback metrics without changing padding, font size,
+        # window size, or the visible-tab guard below.
+        tabs = window.settings_panel.tabs
+        stylesheet = tabs.styleSheet()
+        font_declaration = "font-family: 'JetBrains Mono', monospace;"
+        assert font_declaration in stylesheet
+        tabs.setStyleSheet(stylesheet.replace(
+            font_declaration, f"font-family: '{font_family}';"))
     window.settings_panel.wire_view_selected.connect(window._on_settings_page_selected)
     for widget in (window.header_title, window.chat_widget, window.review_panel, window.settings_panel):
         body.addWidget(widget)
