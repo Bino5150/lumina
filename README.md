@@ -183,7 +183,8 @@ For an existing data folder, use the guide's explicit-folder launch instructions
 To embed the independently usable AIvengers Wire console in **Settings → Wire**,
 install its optional, pinned component with
 `python -m pip install -r requirements-wire-console.txt`, then explicitly connect
-your enrolled human seat. See [Wire console settings](docs/settings.md#wire-console).
+your chosen human seat. Connect sets up a local owner account for that name; a name already used by
+a peer gets separate human credentials, preserving the peer account. See [Wire console settings](docs/settings.md#wire-console).
 Lumina's normal installation and agent Wire listener do not require this GUI extra.
 
 ## COMING SOON!

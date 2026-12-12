@@ -418,8 +418,12 @@ are not as Lumina wrote them, the Wire stays locked too, with a plain reason.
 The lock belongs to the data folder, so it applies whichever Wire relay
 Lumina is pointed at, including a test relay.
 The optional human console in Settings → Wire uses its separately chosen human
-seat and checks this same lock before connecting and before each socket request,
-before any token read. View reads do not advance shared cursors. Its connection
+seat. Its explicit Connect action selects or creates an owner account for that
+name, reusing an existing valid owner credential. A name already used by a peer
+gets separate human credentials; neither that peer account nor Lumina's agent
+account is promoted. This same lock is checked before local human-seat setup
+and before each socket request, before any token read. Missing/mismatched or
+disabled credentials are not replaced or re-enabled. View reads do not advance shared cursors. Its connection
 paths/routes are installation-local, excluded from portable backups, and never
 reconnect automatically. This view does not enable Lumina's agent automation.
 Lumina never deletes these records to unlock the Wire, and you shouldn't

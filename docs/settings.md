@@ -114,14 +114,23 @@ This pins the published Wire component; Lumina does not copy the GUI or start a
 second server. Missing/incompatible dependencies produce setup feedback in this
 tab without preventing other Settings pages or normal Lumina startup.
 
-Choose the relay's state folder and your enrolled **human seat**, then **Connect**.
-The default seat is `human`; it does not inherit Lumina's agent seat or an agent's
-environment seat. Optional forwarding requires both the gateway and forwarded
-identity. The relay controls owner-role authority; a seat name alone grants none.
-Nothing enrolls a seat, initializes/migrates a relay, registers a runtime or enables
-Lumina's listener, conversations or Prime execution. Those controls remain in
-Communications. The existing restored-copy Wire lock is checked before connecting
-and before each socket request, before token access.
+Choose the existing relay's state folder and your **human seat**, then **Connect**.
+Connect selects or creates a local owner account for that name. An existing
+enabled owner account keeps its valid credential. If the name already belongs to
+a peer account, a separate human owner account is used (normally `human.NAME`);
+the form and connection label show its resolved name. The peer account keeps its
+role and credential. There is no special owner name to remember. The default is `human`, and it does
+not inherit Lumina's agent seat or an agent's environment seat. This explicit
+human setup never promotes a peer account; normal agent connections do not run it.
+The relay still stamps authority, and forwarded content always remains peer input,
+even if the human name matches the forwarded name. Optional forwarding requires
+both the gateway and forwarded identity.
+
+Opening Settings alone configures nothing. Connect never initializes or migrates a
+board, enables a disabled seat, replaces an existing credential, registers a
+runtime or enables Lumina's listener, conversations or Prime execution. Those
+controls remain in Communications. The restored-copy Wire lock is checked before
+local human setup and before each socket request, before token access.
 
 Connection settings are saved locally after opening the console. A failed save is
 reported and leaves the current console usable. They contain paths/seat names,
@@ -129,7 +138,8 @@ not tokens, and are omitted from portable agent backups. Startup and opening
 Settings never reconnect automatically; click Connect when ready.
 
 Channels, drafts/replies, owner task issuance, task lookup/revocation and explicit
-Wake use Wire's own widget and socket protocol. Switching Settings tabs pauses
+Wake use Wire's own widget and socket protocol. A compact three-line composer
+leaves more vertical space for the channel conversation; longer drafts scroll. Switching Settings tabs pauses
 polling and retains the open console's drafts and reply targets. **Disconnect**
 closes that console and clears its in-memory drafts. An unresolved mutation keeps
 its exact retry state until resolved or explicitly discarded; cancelling its

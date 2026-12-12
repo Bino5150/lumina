@@ -112,6 +112,54 @@ def connect(tab, store, *, show=False):
     return tab.console
 
 
+@pytest.mark.parametrize("name", ["bino", "alex", "my-human-seat"])
+def test_chosen_human_name_posts_owner_and_reuses_credential(tab, relay, name):
+    store, _ = relay
+    store.add_seat(name)
+    token = store.seat_dir / (name + ".token")
+    before = token.read_bytes()
+    tab.fields["state_dir"].setText(str(store.state_dir))
+    tab.fields["seat"].setText(name)
+    tab.connect_console()
+    assert isinstance(tab.console, WireConsoleWidget), tab.status.text()
+    owner = "human." + name
+    assert tab.console.service.seat == owner
+    assert tab.fields["seat"].text() == owner
+    assert persistence.load()[wire_tab.PREF_CONNECTION]["seat"] == owner
+    receipt = tab.console.service.post(route_key=owner, channel="human-setup", body="owner message",
+                                       reply_to=None, client_id="human-setup-" + name)
+    assert receipt["sender"] == receipt["transport_actor"] == owner
+    assert receipt["authority"] == "owner" and receipt["owner"] is True
+    assert token.read_bytes() == before
+    assert WireClient(store, seat="worker", owner_messages=True).request({"op": "ping"})["seat"] == "worker"
+    with store.connect() as db:
+        assert db.execute("SELECT role FROM seats WHERE name='worker'").fetchone()[0] == "peer"
+
+
+def test_connect_provisions_new_human_name(tab, relay):
+    store, _ = relay
+    tab.fields["state_dir"].setText(str(store.state_dir))
+    tab.fields["seat"].setText("new-human")
+    assert not (store.seat_dir / "new-human.token").exists()
+    tab.connect_console()
+    assert isinstance(tab.console, WireConsoleWidget), tab.status.text()
+    assert (store.seat_dir / "new-human.token").exists()
+    assert tab.console.service.post(route_key="new-human", channel="human-setup", body="owner",
+                                    reply_to=None)["owner"] is True
+
+
+def test_old_wire_component_reports_update_before_local_setup(tab, monkeypatch):
+    import aivengers_wire.console_service as service_module
+    monkeypatch.delattr(service_module, "HUMAN_SETUP_API_VERSION")
+    store = Mock(side_effect=AssertionError("old component must not open local state"))
+    monkeypatch.setattr("aivengers_wire.storage.WireStore", store)
+    tab.connect_console()
+    assert tab.console is None
+    assert "Update the Wire component" in tab.status.text()
+    assert wire_tab.INSTALL_COMMAND in tab.status.text()
+    store.assert_not_called()
+
+
 def test_opening_settings_neither_imports_wire_nor_connects(tmp_path):
     script = '''
 import importlib.abc,sys
@@ -255,8 +303,9 @@ def test_gate_blocked_retry_keeps_original_unknown_send(tab, relay, monkeypatch)
     assert len(rows) == 1 and rows[0]["owner"] is True
 
 
-def test_reused_channel_client_rechecks_gate_between_pages(tab, monkeypatch):
-    tab.connect_console()
+def test_reused_channel_client_rechecks_gate_between_pages(tab, relay, monkeypatch):
+    store, _ = relay
+    connect(tab, store)
     assert tab.console is not None
     client = tab.console.service._client("human")
     allowed = [True]
@@ -273,9 +322,10 @@ def test_reused_channel_client_rechecks_gate_between_pages(tab, monkeypatch):
     assert len(calls) == 1
 
 
-def test_save_failure_is_truthful_and_does_not_remove_open_console(tab, monkeypatch):
+def test_save_failure_is_truthful_and_does_not_remove_open_console(tab, relay, monkeypatch):
+    store, _ = relay
     monkeypatch.setattr(persistence, "update", lambda mapping: False)
-    tab.connect_console()
+    connect(tab, store)
     assert isinstance(tab.console, WireConsoleWidget)
     assert "could not be saved" in tab.status.text()
 

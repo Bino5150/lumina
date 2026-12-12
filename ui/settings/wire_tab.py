@@ -31,8 +31,9 @@ def _check_seat_gate() -> None:
 
 
 def _load_console(config: dict[str, str], parent: QWidget) -> QWidget:
-    """Import only on explicit Connect. Never start/enroll/migrate a relay."""
+    """Explicit local human-seat setup, then mount the shared socket console."""
     from aivengers_wire.client import WireClient
+    from aivengers_wire import console_service
     from aivengers_wire.console_service import ClubhouseService, build_identity_routes
     from aivengers_wire.errors import WireError
     from aivengers_wire.protocol import validate_name
@@ -41,6 +42,9 @@ def _load_console(config: dict[str, str], parent: QWidget) -> QWidget:
 
     if CONSOLE_API_VERSION != 1:
         raise RuntimeError("Unsupported Wire console API; install the pinned optional dependency.")
+    if (getattr(console_service, "HUMAN_SETUP_API_VERSION", None) != 1
+            or not callable(getattr(console_service, "configure_human_seat", None))):
+        raise RuntimeError("Update the Wire component for human owner setup. " + INSTALL_COMMAND)
     for field in ("seat", "forward_seat", "forward_for"):
         if config[field]:
             validate_name(config[field], field=field)
@@ -65,8 +69,13 @@ def _load_console(config: dict[str, str], parent: QWidget) -> QWidget:
         def _client(self, seat: str) -> WireClient:
             return GuardedClient(self.store, seat=seat, owner_messages=True)
 
-    service = GuardedService(WireStore(Path(config["state_dir"]).expanduser().resolve()),
-                             seat=config["seat"], routes=routes)
+    store = WireStore(Path(config["state_dir"]).expanduser().resolve())
+    _check_seat_gate()
+    config["seat"] = console_service.configure_human_seat(store, config["seat"])
+    routes = build_identity_routes(config["seat"],
+                                   forward_seat=config["forward_seat"] or None,
+                                   forward_for=config["forward_for"] or None)
+    service = GuardedService(store, seat=config["seat"], routes=routes)
     return WireConsoleWidget(service, parent)
 
 
@@ -78,7 +87,7 @@ class WireTab(QWidget):
         self.console: QWidget | None = None
         self._closed = False
         layout = QVBoxLayout(self)
-        intro_text = ("Open the standalone Wire console here using your human seat. "
+        intro_text = ("Connect sets up an owner account for your chosen human name. "
                       "Lumina’s agent connection and automation controls stay in Communications.")
         intro = _lbl(intro_text, colors) if colors else QLabel(intro_text)
         intro.setWordWrap(True)
@@ -114,7 +123,7 @@ class WireTab(QWidget):
         buttons.addWidget(self.disconnect_button)
         buttons.addStretch()
         layout.addLayout(buttons)
-        initial = "Choose an enrolled human seat and connect. Opening Settings does not connect."
+        initial = "Choose your human seat and connect. Opening Settings does not configure a seat."
         self.status = _lbl(initial, colors) if colors else QLabel(initial)
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -145,6 +154,7 @@ class WireTab(QWidget):
             self.status.setText(f"Wire console could not open: {exc}")
             return
         self.console = console
+        self.fields["seat"].setText(config["seat"])
         self.host.addWidget(console)
         self.form_widget.hide()
         for entry in self.fields.values():
