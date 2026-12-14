@@ -68,6 +68,26 @@ Tool *availability* (which profile exposes a tool) and tool *authority*
 (what tier/owner-only status it carries) are deliberately separate
 concepts — a profile can't grant authority a tool doesn't otherwise have.
 
+**Your restrictions versus a profile's.** Two different things can switch a
+tool off in the Tools tab, and Lumina keeps them apart. A tool you uncheck,
+or turn off with **Disable All**, is *your* restriction: it is saved, and no
+profile, persona or restart turns it back on. A tool a profile merely leaves
+out is that profile's selection: it is worked out again each time a profile
+is applied and never saved as your decision, so choosing a broader profile
+later brings it back. A profile can only ever remove tools from what you have
+left enabled; it never switches on a tool you disabled, and it never gives a
+non-owner session an owner-only tool. Choosing a profile in the Tools tab
+changes the running session. To keep a narrower set across restarts, give your
+persona that profile, store the set in the profile with **Save**, or disable
+the tools you want off.
+
+If you used the Tools tab on an earlier version, choosing a narrow profile may
+have been saved as if you had unchecked every tool it left out, which keeps a
+broader profile from bringing them back. Lumina cannot tell those entries from
+tools you really switched off, so it leaves them exactly as they are. To
+recover, press **Enable All**, choose the profile you want, and uncheck
+anything you want off for good.
+
 ## Guardrails — two tiers, for when trust isn't the problem
 
 Everything above assumes risk comes from outside the trust boundary.

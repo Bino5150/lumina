@@ -209,6 +209,16 @@ jobs:
       # contract.
       - name: Run Qt test-window lifecycle guards (blocking)
         run: python -m pytest tests/test_pulse_qt_test_lifecycle_01_qt.py -v -rs -m "not castle_walls_evidence"
+      # TOOL-PROFILE-REVERSIBILITY-01 -- the Settings -> prefs path of tool
+      # profile selection. The real profile combo, per-tool checkboxes and the
+      # Enable All / Disable All buttons are driven against a real prefs file, then
+      # prefs are reloaded and a fresh agent is built: a profile's exclusions must
+      # never be saved as the owner's restrictions (a broader profile could then not
+      # restore them), the owner's own disables must survive every profile change,
+      # and a checked box must enable its tool. The plain `test` job runs the Qt-free
+      # half and can only skip this. Same pinned PySide6 and fail-never-skip contract.
+      - name: Run Qt-bound tool profile reversibility guards (blocking)
+        run: python -m pytest tests/test_tool_profile_reversibility_01_qt.py -v -rs -m "not castle_walls_evidence"
 
       # Optional host integration uses the same published widget as Wire's
       # standalone app. Install after prior guards so their minimal dependency

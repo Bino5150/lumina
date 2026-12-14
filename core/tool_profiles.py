@@ -351,6 +351,60 @@ def resolve_enabled_set(profile_name: str = None, tools_enabled: list = None, ow
     return enabled
 
 
+# ── Explicit owner restrictions ─────────────────────────────────────────────
+# TOOL-PROFILE-REVERSIBILITY-01. Three different things can switch a tool off,
+# and they must never be mistaken for one another:
+#
+#   1. EXPLICIT OWNER RESTRICTIONS -- prefs "disabled_tools". Persisted. Written
+#      only by an explicit owner decision (an unchecked box, Disable All), through
+#      record_owner_restrictions() below. Nothing derived from the live registry
+#      may ever be written here: the registry's disabled set is the EFFECTIVE
+#      state (restrictions plus a profile's complement), and persisting it turns
+#      every profile exclusion into a permanent owner restriction.
+#   2. PROFILE-DERIVED EXCLUSIONS -- the complement of the applied profile.
+#      Recomputed by apply_tool_profile() on every application; never persisted.
+#   3. AUTHORIZATION / SECURITY RESTRICTIONS -- OWNER_ONLY_TOOLS stripping, the
+#      non-owner default-deny, fail-closed handling of an unresolved profile, PIN
+#      gates. Enforced independently of both of the above.
+#
+# Existing installs may hold a legacy list that mixes (1) with an old profile's
+# complement. Provenance cannot be recovered from it, so it is honored exactly
+# as stored and never cleared or rewritten by profile selection; only an explicit
+# owner act (Enable All, or unchecking/rechecking a box) changes it.
+OWNER_DISABLED_PREF = "disabled_tools"
+
+
+def owner_disabled_tools() -> list:
+    """The owner's persisted explicit restrictions, as tool-name strings.
+    Anything that is not a list of strings reads as no restriction."""
+    from core import persistence
+    stored = persistence.load().get(OWNER_DISABLED_PREF)
+    if not isinstance(stored, list):
+        return []
+    return [name for name in stored if isinstance(name, str)]
+
+
+def record_owner_restrictions(*, disable=(), enable=()) -> bool:
+    """Persist explicit owner intent: restrict every name in ``disable`` and lift
+    the restriction on every name in ``enable`` (a name in both stays restricted).
+    Every other stored entry -- including names of tools that are not currently
+    registered -- is preserved exactly. Writes only the one prefs key, through the
+    fresh-load/atomic-save primitive, so no other preference can be reverted by an
+    older snapshot. Returns True when nothing needed writing or the write
+    succeeded."""
+    from core import persistence
+    stored = persistence.load().get(OWNER_DISABLED_PREF)
+    current = list(stored) if isinstance(stored, list) else []
+    lifted = set(enable) - set(disable)
+    updated = [name for name in current if not (isinstance(name, str) and name in lifted)]
+    for name in disable:
+        if name not in updated:
+            updated.append(name)
+    if updated == current:
+        return True
+    return persistence.update({OWNER_DISABLED_PREF: updated})
+
+
 def apply_tool_profile(registry, profile_name: str = None, tools_enabled: list = None, owner: bool = True):
     """
     THE function every code path uses to gate a registry — apply_persona(),
@@ -371,6 +425,11 @@ def apply_tool_profile(registry, profile_name: str = None, tools_enabled: list =
     any post-construction profile switch (persona apply_persona(), Settings
     profile combo, headless force_tools_profile) would re-enable a
     user-disabled tool merely because the selected profile lists it.
+
+    TOOL-PROFILE-REVERSIBILITY-01: that union is only sound while the persisted
+    list holds EXPLICIT owner restrictions alone (see the block above). The
+    profile's own exclusions are recomputed here on every call and are never
+    written back, which is what lets a broader profile restore them.
     """
     all_tools = registry.all_tool_names()
     enabled = resolve_enabled_set(profile_name, tools_enabled, owner=owner, all_tools=all_tools)
@@ -380,8 +439,7 @@ def apply_tool_profile(registry, profile_name: str = None, tools_enabled: list =
             return
         enabled = set()
 
-    from core.persistence import load as _load_persisted_prefs
-    user_disabled = set(_load_persisted_prefs().get("disabled_tools", []) or [])
+    user_disabled = set(owner_disabled_tools())
 
     # Union of the profile complement with the persisted user-disabled list
     # (clamped to the live universe — a stale prefs entry for a tool that no

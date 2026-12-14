@@ -9,6 +9,7 @@ import os, sys, json
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import config
 from core import persistence
+from core.tool_profiles import record_owner_restrictions
 
 from ._widgets import _sec, _lbl, _btn, _spin, _table, _combo, _scroll_wrap, ButtonFeedback
 
@@ -536,7 +537,11 @@ class ToolsTab(QWidget):
         self._current_profile_path = profile["_file"]
         from core.tool_profiles import apply_tool_profile
         apply_tool_profile(self.agent.registry, profile_name=profile.get("name"), owner=True)
-        self._save_state()
+        # TOOL-PROFILE-REVERSIBILITY-01: choosing a profile is a live capability
+        # selection and writes nothing to prefs. Its exclusions are recomputed on
+        # every application; persisting them (as this handler used to, by saving
+        # the registry's whole effective disabled set) turned each one into a
+        # permanent owner restriction that a broader profile could never lift.
         self._load_tools()
 
     def _load_tools(self):
@@ -562,11 +567,19 @@ class ToolsTab(QWidget):
         self._update_count()
 
     def _toggle(self, name: str, state: int):
-        if state == Qt.Checked:
+        # An unchecked box is an explicit owner restriction and a checked one lifts
+        # it. Only this one name is recorded -- never the registry's effective
+        # state, which also carries the active profile's exclusions.
+        #
+        # stateChanged delivers a plain int, and under the pinned PySide6 6.x
+        # `2 == Qt.Checked` is False (Qt enums are strict), so comparing the int
+        # directly made every click -- checking included -- take the disable branch.
+        if Qt.CheckState(state) == Qt.CheckState.Checked:
             self.agent.registry.enable(name)
+            record_owner_restrictions(enable=[name])
         else:
             self.agent.registry.disable(name)
-        self._save_state()
+            record_owner_restrictions(disable=[name])
         self._update_count()
 
     def _on_subagents_toggled(self, checked: bool):
@@ -633,15 +646,22 @@ class ToolsTab(QWidget):
         persistence.save(prefs)
 
     def _disable_all(self):
-        for name in self.agent.registry.list_tools():
+        # Explicit owner intent for every tool listed here. Names of tools that are
+        # not currently registered are left exactly as they are.
+        names = self.agent.registry.list_tools()
+        for name in names:
             self.agent.registry.disable(name)
-        self._save_state()
+        record_owner_restrictions(disable=names)
         self._load_tools()
 
     def _enable_all(self):
-        for name in self.agent.registry.list_tools():
+        # The explicit owner act that lifts every restriction on the tools listed
+        # here -- including entries an earlier version saved from a profile's
+        # exclusions, which cannot be told apart from real restrictions.
+        names = self.agent.registry.list_tools()
+        for name in names:
             self.agent.registry.enable(name)
-        self._save_state()
+        record_owner_restrictions(enable=names)
         self._load_tools()
 
     def _update_count(self):
@@ -674,12 +694,6 @@ class ToolsTab(QWidget):
         else:
             self.count_lbl.setStyleSheet(f"color:{self.c['text_muted']};font-size:12px;background:transparent;")
             self.count_lbl.setToolTip("")
-
-    def _save_state(self):
-        """Persist disabled tool list to prefs.json."""
-        self._prefs = persistence.load()
-        self._prefs["disabled_tools"] = self.agent.registry.get_disabled()
-        persistence.save(self._prefs)
 
     def _save_profile(self):
         """Write current tool state back to the selected profile JSON."""
