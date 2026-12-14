@@ -384,14 +384,27 @@ def save_chat_message(chat_id: int, role: str, content: str, metadata: dict = No
 
 
 def load_chat_messages(chat_id: int) -> list:
+    """The chat's persisted transcript rows, oldest first.
+
+    DREAM-SWEEP-WATERMARK-01: each row also carries the stored ``id`` (the
+    AUTOINCREMENT primary key: monotonic and never reused, so it is a stable
+    message identity) and ``created_at``. The row order is deliberately
+    unchanged -- ORDER BY created_at with no secondary key -- because
+    core/context_reconstruction.load_durable_rows() is kept in order parity with
+    this function. Callers that need an exact "everything up to here" boundary
+    must use ``id``, never ``created_at``: timestamps tie, and a local clock
+    can move backwards.
+    """
     conn = get_db()
     rows = conn.execute(
-        "SELECT role, content, metadata FROM chat_messages WHERE chat_id=? ORDER BY created_at",
+        "SELECT id, role, content, metadata, created_at FROM chat_messages "
+        "WHERE chat_id=? ORDER BY created_at",
         (chat_id,)
     ).fetchall()
     conn.close()
-    return [{"role": r["role"], "content": r["content"],
-             "metadata": json.loads(r["metadata"]) if r["metadata"] else None} for r in rows]
+    return [{"id": r["id"], "role": r["role"], "content": r["content"],
+             "metadata": json.loads(r["metadata"]) if r["metadata"] else None,
+             "created_at": r["created_at"]} for r in rows]
 
 
 def rename_chat(chat_id: int, name: str):

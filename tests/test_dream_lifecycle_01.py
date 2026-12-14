@@ -153,9 +153,13 @@ def sweep_env(monkeypatch):
     monkeypatch.setattr(dreaming.config, "DREAM_SWEEP_ENABLED", True)
     monkeypatch.setattr(dreaming.config, "DREAM_MIN_TOKENS", 1)
     monkeypatch.setattr(dreaming.config, "HUMAN_PROFILE_CURATION_ENABLED", False)
+    # DREAM-SWEEP-WATERMARK-01: the real loader returns each row's persisted id
+    # (the sweep's progress boundary) and created_at. This double used to supply
+    # only a created_at the real loader never returned, which is how the sweep's
+    # filter went untested against real rows.
     monkeypatch.setattr(
         dreaming, "load_chat_messages",
-        lambda cid: [{"role": "user", "content": "x" * 50,
+        lambda cid: [{"id": 1, "role": "user", "content": "x" * 50,
                       "created_at": "2026-07-09T00:00:00"}],
     )
     env = types.SimpleNamespace(

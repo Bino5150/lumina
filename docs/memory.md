@@ -233,6 +233,26 @@ version carry a provenance stamp and can be undone with
 rather than guess (and, for a `/compact` checkpoint, it's the same stamp
 that lets it shorten a reloaded chat — see Context Compaction above).
 
+Each sweep covers what is new in that chat since its last completed sweep.
+Lumina keeps, per chat, the newest saved message the last completed sweep had
+already seen, and compares saved-message identity rather than clock times, so a
+message that arrives while a sweep is running, shares a timestamp with an older
+one, or was saved after the computer's clock was set back is picked up by the
+next sweep. A sweep that fails, finds too little to summarize, or is stopped by
+an emergency stop before its summary is saved leaves its messages waiting for
+the next one. Two limits are worth knowing. One sweep summarizes the newest new
+messages that fit: at most 40 messages and about 6,000 characters, whichever
+comes first. In a long conversation, where replies run to hundreds of
+characters each, that can be only the last few messages. The newest are always
+the ones kept, whole and in order; a single message longer than the limit is cut
+short and the cut is marked. Older new messages that did not fit are not
+summarized later, and the log says how many were left out. And this memory of
+progress lives in the running app, not on disk: after you restart Lumina, a
+chat's first sweep reads its most recent messages again, so the nightstand can
+hold a second summary of material that was already swept before the restart.
+The My Human notes are refreshed from the same newest messages of yours, under
+the same limit.
+
 ## My Human
 
 Three fields, not two, feed Lumina's picture of who you are:

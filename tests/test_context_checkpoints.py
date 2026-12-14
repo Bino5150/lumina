@@ -111,9 +111,12 @@ def test_init_does_not_disturb_existing_chat_data():
     chat_id = _seed_chat([("user", "hello")])
     cc.init_context_checkpoint_db()
     cc.init_context_checkpoint_db()
-    assert memory.load_chat_messages(chat_id) == [
-        {"role": "user", "content": "hello", "metadata": None}
-    ]
+    # The loader also reports each row's stored id and created_at
+    # (DREAM-SWEEP-WATERMARK-01); this test is about the transcript itself.
+    assert [
+        {key: row[key] for key in ("role", "content", "metadata")}
+        for row in memory.load_chat_messages(chat_id)
+    ] == [{"role": "user", "content": "hello", "metadata": None}]
 
 
 def test_indexes_exist():
