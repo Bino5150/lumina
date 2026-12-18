@@ -15,6 +15,7 @@ magic pixel values, per the slice contract.
 """
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import weakref
 
 import pytest
 
@@ -347,9 +348,24 @@ def test_history_restore_ends_at_latest_turn_with_one_positioning(qapp, monkeypa
     monkeypatch.setattr(mw, "reconstruct_chat_context", _fake_reconstruct(store))
     monkeypatch.setattr(mw.persistence, "update", lambda *a, **kw: None)
 
+    # Count THIS chat's positionings without leaving a reference cycle on a shown
+    # top-level window. An instance-level `chat._scroll_to_bottom = lambda: (...,
+    # original())` stores, on the widget itself, a closure that holds the widget's own
+    # bound method: widget -> __dict__ -> lambda -> cell -> bound method -> widget. Only a
+    # FULL collector pass can free that cycle, and the widget is shown, so a pass that
+    # happens to start on a worker thread destroys a window off the GUI thread (a hang).
+    # The class-level patch below is undone by monkeypatch and its closure holds only a
+    # weak reference, so the widget dies by reference count when this test returns.
     calls = []
-    original = chat._scroll_to_bottom
-    chat._scroll_to_bottom = lambda: (calls.append(1), original())
+    chat_ref = weakref.ref(chat)
+    real_scroll_to_bottom = ChatWidget._scroll_to_bottom
+
+    def counting_scroll_to_bottom(self, *args, **kwargs):
+        if self is chat_ref():
+            calls.append(1)
+        return real_scroll_to_bottom(self, *args, **kwargs)
+
+    monkeypatch.setattr(ChatWidget, "_scroll_to_bottom", counting_scroll_to_bottom)
 
     mw.LuminaWindow._load_chat(fake, 42)
 
