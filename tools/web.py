@@ -9,12 +9,21 @@ import re
 import warnings
 import ipaddress
 import socket
+import codecs
+from email.message import Message
 from urllib.parse import quote_plus, urlparse, urljoin
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Suppress duckduckgo_search rename warning
 warnings.filterwarnings("ignore", category=RuntimeWarning, module="duckduckgo_search")
+
+from core.tool_web_paging import render_web_page
+import config
+
+WEBSITE_MAX_BYTES = 5 * 1024 * 1024
+WEBSITE_MAX_CHARS = 5 * 1024 * 1024
+_WEBSITE_CHUNK_BYTES = 16384
 
 PDF_EXTENSIONS = ('.pdf', '.PDF')
 SKIP_DOMAINS = ('twitter.com', 'x.com', 'facebook.com', 'instagram.com')
@@ -172,29 +181,81 @@ def _safe_get(url: str, **kwargs):
         location = resp.headers.get("Location")
         if not location:
             break
-        url = urljoin(url, location)
-        if not _is_safe_public_url(url):
-            raise ValueError(f"refusing to follow redirect — target resolves to a private/internal address: {url}")
+        try:
+            url = urljoin(url, location)
+            if not _is_safe_public_url(url):
+                raise ValueError(f"refusing to follow redirect — target resolves to a private/internal address: {url}")
+        finally:
+            # Streaming leaves bodies unread: release each hop before moving
+            # on, including a refused target, not just the final response.
+            resp.close()
         resp = requests.get(url, allow_redirects=False, **kwargs)
         hops += 1
     return resp
 
 
-def get_website(url: str, max_chars: int = 3000) -> str:
-    """Fetch readable text from a URL. Do not use on PDF URLs."""
-    if _is_pdf(url):
-        if 'arxiv.org/pdf' in url:
-            return f"[PDF detected. Try the abstract page instead: {_arxiv_abstract(url)}]"
-        return f"[PDF file — cannot extract text. URL: {url}]"
+def _website_representation(resp):
+    """Retain bounded decompressed bytes; deterministically decode/extract.
+
+    Requests' encoding guesses are intentionally not used. A cap through a
+    multibyte character leaves its incomplete suffix buffered, not fabricated
+    into a complete source. Actual EOF flushes invalid bytes as replacement.
+    """
+    metadata = Message()
+    metadata["content-type"] = resp.headers.get("Content-Type", "")
+    media_type = metadata.get_content_type().lower()
+    encoding = metadata.get_content_charset() or "utf-8"
+    try:
+        # Empty bytes can return early without validating the codec. Keep
+        # nonempty validation and decoder construction in the same guard.
+        b"x".decode(encoding, errors="replace")
+        decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+    except (LookupError, TypeError, ValueError):
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    retained = bytearray()
+    cap_hit = "none"
+    while True:
+        amount = min(_WEBSITE_CHUNK_BYTES, WEBSITE_MAX_BYTES + 1 - len(retained))
+        chunk = resp.raw.read(amount, decode_content=True)
+        if not chunk:
+            break
+        # One sentinel byte distinguishes a full response exactly at the cap
+        # from a retained prefix. Never keep the rest of an oversized chunk.
+        retained.extend(chunk)
+        if len(retained) > WEBSITE_MAX_BYTES:
+            del retained[WEBSITE_MAX_BYTES:]
+            cap_hit = "bytes"
+            break
+
+    def decode_prefix(selected_decoder):
+        pieces, count, char_capped = [], 0, False
+        for offset in range(0, len(retained), _WEBSITE_CHUNK_BYTES):
+            decoded = selected_decoder.decode(retained[offset:offset + _WEBSITE_CHUNK_BYTES])
+            available = WEBSITE_MAX_CHARS - count
+            pieces.append(decoded[:available])
+            count += min(len(decoded), available)
+            if len(decoded) > available:
+                char_capped = True
+                break
+        else:
+            tail = selected_decoder.decode(b"", final=cap_hit == "none")
+            available = WEBSITE_MAX_CHARS - count
+            pieces.append(tail[:available])
+            char_capped = len(tail) > available
+        return "".join(pieces), char_capped
 
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0",
-        }
-        resp = _safe_get(url, timeout=15, headers=headers)
-        resp.raise_for_status()
-
-        text = resp.text
+        text, char_capped = decode_prefix(decoder)
+    except Exception:
+        # Discard all partial output/state from the failed decoder. Re-read
+        # the retained bytes, never the network, with the same character cap.
+        text, char_capped = decode_prefix(codecs.getincrementaldecoder("utf-8")(errors="replace"))
+    if char_capped:
+        cap_hit = "chars" if cap_hit == "none" else "bytes_and_chars"
+    # JSON is selected by declared media type only; markup inside JSON strings
+    # and whitespace are part of the indexed/digested representation.
+    if media_type != "application/json" and not media_type.endswith("+json"):
         text = re.sub(r'<script[^>]*>.*?</script>', '', text, flags=re.DOTALL)
         text = re.sub(r'<style[^>]*>.*?</style>', '', text, flags=re.DOTALL)
         text = re.sub(r'<nav[^>]*>.*?</nav>', '', text, flags=re.DOTALL)
@@ -202,12 +263,46 @@ def get_website(url: str, max_chars: int = 3000) -> str:
         text = re.sub(r'<[^>]+>', ' ', text)
         text = re.sub(r'&[a-zA-Z]+;', ' ', text)
         text = re.sub(r'\s+', ' ', text).strip()
+    return text, cap_hit
 
-        return text[:max_chars] + ("..." if len(text) > max_chars else "")
+
+def get_website(url: str, max_chars: int = 3000, start_char: int = 0,
+                expected_content_sha256: str = None) -> str:
+    """Fetch one bounded text page. Continuations re-fetch with a digest guard."""
+    if (type(start_char) is not int or start_char < 0 or
+            type(max_chars) is not int or max_chars <= 0):
+        return "[Error: start_char must be a nonnegative integer and max_chars a positive integer; no progress]"
+    if expected_content_sha256 is not None and (
+            not isinstance(expected_content_sha256, str) or
+            re.fullmatch(r"[0-9a-f]{64}", expected_content_sha256) is None):
+        return "[Error: expected_content_sha256 must be a lowercase 64-hex digest; no progress]"
+    if start_char > 0 and expected_content_sha256 is None:
+        return "[Error: continuation requires expected_content_sha256 from the prior page; no progress]"
+    if _is_pdf(url):
+        if 'arxiv.org/pdf' in url:
+            return f"[PDF detected. Try the abstract page instead: {_arxiv_abstract(url)}]"
+        return f"[PDF file — cannot extract text. URL: {url}]"
+
+    resp = None
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0",
+        }
+        resp = _safe_get(url, timeout=15, headers=headers, stream=True)
+        resp.raise_for_status()
+        text, cap_hit = _website_representation(resp)
+        return render_web_page(
+            text, start_char, max_chars, config.TOOL_RESULT_MAX_CHARS,
+            fetch_complete=cap_hit == "none", cap_hit=cap_hit,
+            expected_digest=expected_content_sha256,
+        )
     except requests.exceptions.HTTPError as e:
         return f"[HTTP error {e.response.status_code}: {url}]"
     except Exception as e:
         return f"[Fetch error: {e}]"
+    finally:
+        if resp is not None:
+            resp.close()
 
 
 def get_wikipedia(topic: str) -> str:
@@ -241,12 +336,15 @@ def register_web_tools(registry):
 
     registry.register(
         "get_website", get_website,
-        "Fetch text content from a URL. Do not use on PDF URLs.",
+        "Fetch one bounded text page from a URL. Continue with the first header's next_start_char and content_sha256 as expected_content_sha256. Re-fetches refuse changed content. Do not use on PDF URLs.",
         {
             "type": "object",
             "properties": {
                 "url": {"type": "string"},
-                "max_chars": {"type": "integer", "default": 3000}
+                "max_chars": {"type": "integer", "minimum": 1, "default": 3000},
+                "start_char": {"type": "integer", "minimum": 0, "default": 0},
+                "expected_content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                    "description": "Required when start_char > 0; copy content_sha256 from the prior first-line header."}
             },
             "required": ["url"]
         }

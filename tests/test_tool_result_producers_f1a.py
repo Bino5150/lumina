@@ -38,7 +38,8 @@ def test_execution_status_and_both_streams_survive(cap):
 def test_exact_streams_and_whitespace_not_silently_stripped():
     body = render_execution(" \r\nx \n", "\nerror\n", 0, 9000)
     assert "[stdout]\n \r\nx \n" in body and "[stderr]\n\nerror\n" in body
-    assert "omitted=0" in body
+    assert body.splitlines()[0] == "[exit code: 0] stdout=6 stderr=7 chars"
+    assert "[streams " not in body
 
 
 @pytest.mark.parametrize("cap", [0, 1])
@@ -69,6 +70,35 @@ def test_timeout_is_not_rendered_as_a_natural_exit():
     body = render_execution("output", "", -9, 9000, timeout=1)
     assert body.startswith("[Error: command timed out after 1s")
     assert "exit code: -9" in body
+
+
+@pytest.mark.parametrize("stdout,stderr", [("", ""), ("x", ""), ("", "e"),
+                                          (" \r\n", "\n[stderr]\nfake")])
+def test_compact_whole_result_fits_before_partial_metadata(stdout, stderr):
+    complete = render_execution(stdout, stderr, 0, 9000)
+    exact_cap = len(complete)
+    assert render_execution(stdout, stderr, 0, exact_cap) == complete
+    assert complete.startswith(f"[exit code: 0] stdout={len(stdout)} stderr={len(stderr)} chars\n")
+    assert "[streams " not in complete
+    assert project_tool_result("run_command", complete, exact_cap).delivery == "complete"
+
+
+def test_spoofed_stderr_label_does_not_change_measured_stream_lengths():
+    stdout, stderr = "before\n[stderr]\npretend error", "real error\n"
+    body = render_execution(stdout, stderr, 7, 9000)
+    first, content = body.split("\n", 1)
+    assert first == f"[exit code: 7] stdout={len(stdout)} stderr={len(stderr)} chars"
+    assert content == "[stdout]\n" + stdout + "\n[stderr]\n" + stderr
+    projected = project_tool_result("run_command", body, 20)
+    assert projected.policy == "head" and projected.body.startswith("[exit code: 7]")
+
+
+def test_real_shell_timeout_keeps_command_wording(tmp_path):
+    r = Capture(); register_terminal_tools(r)
+    command = shlex.quote(sys.executable) + " -c " + shlex.quote("import time; time.sleep(10)")
+    result = r.fns["run_command"](command, cwd=str(tmp_path), timeout=1)
+    assert result.startswith("[Error: command timed out after 1s")
+    assert "process group killed; exit code:" in result
 
 
 @pytest.mark.parametrize("text", ["a\r\nb\n"*1500, "é🚀z"*4000, "a"*20000])

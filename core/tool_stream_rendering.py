@@ -2,15 +2,31 @@
 from core.tool_result_projection import body_budget
 
 
-def render_execution(stdout, stderr, returncode, limit, *, timeout=None, error=None):
+def render_execution(stdout, stderr, returncode, limit, *, timeout=None, error=None,
+                     execution_kind="command"):
     stdout, stderr = stdout or "", stderr or ""
     budget = body_budget(limit)
+    if execution_kind not in ("command", "Python"):
+        raise ValueError("unknown execution kind")
     if timeout is not None:
-        status = f"[Error: command timed out after {timeout}s — process group killed; exit code: {returncode}]"
+        status = f"[Error: {execution_kind} timed out after {timeout}s — process group killed; exit code: {returncode}]"
     elif error is not None:
         status = f"[Sandbox error: {error}]"
     else:
         status = f"[exit code: {returncode}]"
+
+    # Measured lengths disambiguate stdout that imitates a stderr label.
+    # Keep the established status prefix for failure/recovery consumers.
+    if len(stdout) + len(stderr) <= budget:
+        complete = f"{status} stdout={len(stdout)} stderr={len(stderr)} chars"
+        if stdout:
+            complete += "\n[stdout]\n" + stdout
+        if stderr:
+            complete += "\n[stderr]\n" + stderr
+        if not stdout and not stderr:
+            complete += "\n[No output]"
+        if len(complete) <= budget:
+            return complete
 
     def render(out_count, err_count):
         record = (
@@ -31,11 +47,6 @@ def render_execution(stdout, stderr, returncode, limit, *, timeout=None, error=N
     base = render(0, 0)
     if len(base) > budget:
         return base
-    if len(stdout) + len(stderr) <= budget:
-        full = render(len(stdout), len(stderr))
-        if len(full) <= budget:
-            return full
-
     def largest(low, high, fits):
         while low < high:
             mid = (low + high + 1) // 2

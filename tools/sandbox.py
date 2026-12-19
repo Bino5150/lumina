@@ -144,6 +144,7 @@ def register_sandbox_tools(registry):
             stdout, stderr, proc.returncode if proc is not None else None,
             config.TOOL_RESULT_MAX_CHARS,
             timeout=timeout if timed_out else None, error=execution_error,
+            execution_kind="Python",
         )
 
     registry.register(

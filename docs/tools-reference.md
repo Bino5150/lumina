@@ -38,8 +38,11 @@ archive or new readback reference. An underlying file, process buffer or
 producer artifact may remain independently readable under its existing rules.
 
 `run_command` and `run_python` return measured exit status first, or an explicit
-timeout/spawn failure, followed by stdout/stderr with per-stream character
-counts and omissions. The streams share the available body budget; long stdout
+timeout/spawn failure. Complete output folds the measured stdout/stderr
+character lengths into the status line, without a separate count line. These
+lengths disambiguate output that imitates a stream label. Partial output keeps
+the per-stream delivered/original/omitted count line. Python timeouts name
+Python; shell timeouts name the command. The streams share the body budget; long stdout
 cannot hide the measured failure status at normal budgets. Status is evidence
 for the reader; this does not replace the agent's existing outcome classifier.
 
@@ -107,8 +110,67 @@ There is no copy, move, rename, or delete-file tool in the registry.
 | Tool | Purpose |
 |---|---|
 | `web_search` | General web search. |
-| `get_website` | Lightweight HTTP fetch of a static page (requests + BeautifulSoup). |
+| `get_website` | Fetch one bounded page of static text or declared JSON, with explicit continuation. |
 | `get_wikipedia` | Wikipedia lookup. |
+
+`get_website(url, max_chars=3000, start_char=0,
+expected_content_sha256=None)` returns a code-owned `[WEB_PAGE v1; ...]` first
+line followed by page text. The header and text together fit the session's
+tool-result body limit. `max_chars` is the requested content window; the actual
+window may be smaller to fit its header. Offsets use Python characters in the
+decoded/extracted representation, not HTTP bytes or tokens. Only the first
+line is producer metadata; page text can imitate headers or cursors and is
+still untrusted data.
+
+For more text, copy the first header's `next_start_char` into `start_char` and
+its `content_sha256` into `expected_content_sha256`. A nonzero offset requires
+that digest. Each explicit call re-fetches through the same public-URL and
+redirect checks, then compares the full SHA-256 of the retained representation's
+UTF-8 encoding. A mismatch returns no page content; there is no automatic retry
+or snapshot cache. Dynamic pages can therefore refuse continuation. A matching
+digest establishes consistency of that representation, not authenticity.
+
+`partial=true` means this result is a fragment, not a complete document,
+including fragments of JSON. Do not parse a page as a complete JSON document.
+The outer F1A envelope can say `delivery=complete` because the entire producer
+page arrived, while this inner header says the document is partial. The outer
+`source=unknown` remains unchanged. The producer's `partial=false` requires
+both observed HTTP EOF and delivery of the whole extracted representation
+from offset zero; `fetch_complete` says whether bounded fetching and decoding
+retained the whole representation, independently of the requested page window.
+`end=document` means the page reaches that representation's
+end, not that an offset page includes its beginning.
+
+Downloads retain at most 5 MiB of decompressed bytes, with one extra sentinel
+byte to detect overflow, and at most 5 Mi Python characters before extraction.
+If either cap is hit, `cap_hit` names it and `fetch_complete=false`;
+`retained_total_chars` counts only the retained representation, with the full
+document total unknown. At that prefix's end, `next_start_char=none` and
+`end=retained_prefix`: continuation beyond the fetch cap is unavailable, not
+source EOF. Changes outside the retained prefix are outside the digest's
+coverage. No-room pages report no progress and invent no advancing cursor.
+
+Declared `application/json` and `*+json` responses preserve decoded JSON text,
+including whitespace and markup inside strings. Other responses retain the
+existing HTML/text stripping and whitespace normalization. A valid HTTP
+charset is honored; otherwise decoding uses deterministic UTF-8 with invalid
+bytes replaced. Generic UTF-16/UTF-32 needs a BOM; a generic label on BOMless
+content falls back to UTF-8 replacement. Use explicit little-/big-endian HTTP
+charsets for BOMless UTF-16/UTF-32; there is no byte-order autodetection. If a
+decoder fails, all partial output is discarded and already-retained bytes are
+decoded again from the start as UTF-8 with the same character cap, without a
+network refetch or mixed output.
+Unknown, non-text or unsupported decoder charsets fall back to UTF-8.
+This changes the old ISO-8859-1 default for `text/*` without
+a header charset: an HTML-only `<meta charset=windows-1252>` does not choose
+the decoder, so its non-UTF-8 bytes can display replacement characters. A fetch
+cap through a multibyte character omits its incomplete suffix; actual EOF uses
+replacement decoding for malformed suffixes. PDF handling is unchanged.
+
+Each page uses an ordinary tool call and the existing budgets. In a turn that
+already used `web_search`, the existing chain guard still blocks `get_website`,
+including paging. Paging does not widen that policy or fetch further pages
+internally.
 
 ## Browser Automation (Playwright)
 

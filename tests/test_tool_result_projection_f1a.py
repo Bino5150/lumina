@@ -122,6 +122,20 @@ def test_complete_overhead_is_bounded_and_accounted():
     assert len(p.render()) == 9000 + len(TOOL_OUTPUT_HEADER) + len(COMPLETE_ENVELOPE)
 
 
+def test_envelope_wire_text_is_literal_and_deterministic():
+    assert COMPLETE_ENVELOPE == "[LUMINA_RESULT v1; delivery=complete; source=unknown]\n"
+    assert len(COMPLETE_ENVELOPE) == 54
+    p = project_tool_result("ordinary", "abcdefghij", 3)
+    assert p.envelope == (
+        "[LUMINA_RESULT v1; stage=context_append; unit=python_chars; "
+        "original=10; delivered=3; omitted=7; delivery=partial; source=unknown; "
+        "policy=head; retention=none_at_boundary]\n"
+        "[Partial evidence: omitted content may change the outcome. "
+        "Outcome evidence may be unavailable; no success or source completeness "
+        "is established. Do not automatically repeat the action.]\n"
+    )
+
+
 @pytest.mark.parametrize("overflow", [False, True])
 def test_recorder_counts_survive_redaction_and_whole_blob_overflow(recorder, overflow):
     p = project_tool_result("chrome_observe", "PRIVATE_PAGE_CANARY"*1000, 9000)

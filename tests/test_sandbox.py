@@ -42,7 +42,8 @@ def test_timeout_is_actually_enforced(run_python):
     start = time.time()
     result = run_python("import time; time.sleep(10)", timeout=1)
     elapsed = time.time() - start
-    assert "timed out" in result
+    assert result.startswith("[Error: Python timed out after 1s")
+    assert "process group killed; exit code:" in result
     assert elapsed < 5   # old code had NO enforcement — this would've hung 10s+
 
 

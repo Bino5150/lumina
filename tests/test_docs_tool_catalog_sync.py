@@ -34,6 +34,15 @@ _TOOL_NAME_RE = re.compile(r"`([a-z][a-z0-9_]*)`")
 _NON_TOOL_BACKTICKED_TERMS = {
     "subagents_enabled",
     "background_tasks_enabled",
+    # get_website arguments/page-header fields, not registry tool names.
+    "cap_hit",
+    "content_sha256",
+    "expected_content_sha256",
+    "fetch_complete",
+    "max_chars",
+    "next_start_char",
+    "retained_total_chars",
+    "start_char",
 }
 
 
