@@ -4,11 +4,15 @@ Knowledge Tools — persistent knowledge base for people, projects, notes.
 
 import sqlite3
 import json
+from contextlib import closing
 from datetime import datetime
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
 from core import search_safety as ss
+
+
+MAX_KNOWLEDGE_CHARS = 4000
 
 
 def get_db():
@@ -41,19 +45,62 @@ def init_knowledge_db():
 
 
 def save_knowledge(category: str, content: str, title: str = None) -> str:
-    """Save a knowledge entry under a category."""
-    if len(content) > 4000:
-        content = content[:4000]
+    """Insert the entire supplied text or refuse before opening the database.
+
+    The existing 4,000-character content boundary is retained; it is no
+    longer a lossy slice. Retries are new inserts, not idempotent updates.
+    Existing/directly imported rows and their readback are unchanged.
+    """
+    if not isinstance(category, str) or not category.strip():
+        return "[Tool error: Knowledge save refused: category must be a non-empty string.]"
+    if not isinstance(content, str):
+        return "[Tool error: Knowledge save refused: content must be a string.]"
+    if len(content) > MAX_KNOWLEDGE_CHARS:
+        return (
+            f"[Tool error: Knowledge save refused: received {len(content)} characters; "
+            f"maximum {MAX_KNOWLEDGE_CHARS} Python Unicode characters per entry. "
+            "Nothing was written. Split the text into separate entries, or add it "
+            "through the Knowledge Base UI, which splits larger text.]"
+        )
+    if not content.strip():
+        return "[Tool error: Knowledge save refused: content must contain non-whitespace text.]"
+    if title is not None and not isinstance(title, str):
+        return "[Tool error: Knowledge save refused: title must be a string or omitted.]"
+    try:
+        category = category.lower()
+        category.encode("utf-8")
+        content_bytes = len(content.encode("utf-8"))
+        if title is not None:
+            title.encode("utf-8")
+    except UnicodeError:
+        return "[Tool error: Knowledge save refused: text must be valid UTF-8 Unicode.]"
     now = datetime.now().isoformat()
-    conn = get_db()
-    conn.execute(
-        "INSERT INTO knowledge (category, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-        (category.lower(), title, content, now, now)
+    try:
+        # The transaction rolls back on failed insertion/commit or cancellation;
+        # closing also releases the connection on every exit path. A success
+        # receipt is constructed only after the commit has returned successfully.
+        with closing(get_db()) as conn:
+            with conn:
+                cursor = conn.execute(
+                    "INSERT INTO knowledge (category, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (category, title, content, now, now),
+                )
+                entry_id = cursor.lastrowid
+    except (sqlite3.Error, OSError) as exc:
+        # Do not echo database paths, trigger text or record contents. A failed
+        # confirmation is not permission to repeat an insert automatically.
+        return (
+            f"[Tool error: Knowledge save could not be confirmed ({type(exc).__name__}). "
+            "Check list_knowledge/read_knowledge before retrying; each successful "
+            "call creates a new entry.]"
+        )
+    # Preserve turn recovery's established success prefix. Do not reflect
+    # unbounded category/title/content into this machine-grounded receipt.
+    return (
+        f"Knowledge saved to 'Knowledge Base': id={entry_id}; saved_chars={len(content)}; "
+        f"saved_utf8_bytes={content_bytes}; complete=true. "
+        f"Read with read_knowledge(entry_id={entry_id})."
     )
-    conn.commit()
-    conn.close()
-    label = f"[{title}] " if title else ""
-    return f"Knowledge saved to '{category}': {label}{content[:80]}..."
 
 
 def list_knowledge(category: str = None, limit: int = 20) -> str:
@@ -108,7 +155,7 @@ def read_knowledge(entry_id: int) -> str:
 
 
 def search_knowledge(query: str, category: str = None) -> str:
-    """Bounded literal title/content search; storage truncation is unchanged."""
+    """Bounded literal title/content search over the existing stored text."""
     try:
         query = ss.query_text(query)
         category = ss.optional_filter(category, 'category')
@@ -192,12 +239,15 @@ def register_knowledge_tools(registry):
 
     registry.register(
         "save_knowledge", save_knowledge,
-        "Save a note or info to the knowledge base under a category.",
+        "Save non-empty text in full under a category, or refuse without writing. "
+        "Maximum 4000 Python Unicode characters; split longer text into separate "
+        "entries or use the Knowledge Base UI. Success returns the entry ID and "
+        "exact character/UTF-8 byte counts. Retrying creates a new entry.",
         {
             "type": "object",
             "properties": {
                 "category": {"type": "string", "description": "e.g. 'projects', 'recipes', 'research'"},
-                "content": {"type": "string"},
+                "content": {"type": "string", "minLength": 1, "maxLength": MAX_KNOWLEDGE_CHARS},
                 "title": {"type": "string"}
             },
             "required": ["category", "content"]

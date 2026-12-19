@@ -132,14 +132,12 @@ class KnowledgeTab(QWidget):
         if not content:
             return
         from tools.knowledge import save_knowledge
-        # Chunk large content (>2000 chars)
-        if len(content) > 2000:
-            chunks = [content[i:i+1800] for i in range(0, len(content), 1800)]
-            for idx, chunk in enumerate(chunks):
-                t = f"{title} (part {idx+1})" if title else f"chunk {idx+1}"
-                save_knowledge(cat, chunk, t)
-        else:
-            save_knowledge(cat, content, title)
+        from core.knowledge_batches import save_knowledge_batch
+        result = save_knowledge_batch(cat, content, title, save=save_knowledge)
+        if not result.complete:
+            QMessageBox.warning(self, "Knowledge save incomplete",
+                                result.summary + "\nYour editor text has been kept.")
+            return
         self.new_content.clear()
         self._load()
 
@@ -153,19 +151,19 @@ class KnowledgeTab(QWidget):
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
-            cat = self.new_cat.text().strip() or "files"
-            title = os.path.basename(path)
-            from tools.knowledge import save_knowledge
-            if len(content) > 2000:
-                chunks = [content[i:i+1800] for i in range(0, len(content), 1800)]
-                for idx, chunk in enumerate(chunks):
-                    save_knowledge(cat, chunk, f"{title} (part {idx+1})")
-            else:
-                save_knowledge(cat, content, title)
-            self._load()
-            QMessageBox.information(self, "Uploaded", f"'{title}' added to knowledge base.")
         except Exception as e:
             QMessageBox.warning(self, "Error", f"Could not read file: {e}")
+            return
+        cat = self.new_cat.text().strip() or "files"
+        title = os.path.basename(path)
+        from tools.knowledge import save_knowledge
+        from core.knowledge_batches import save_knowledge_batch
+        result = save_knowledge_batch(cat, content, title, save=save_knowledge)
+        if not result.complete:
+            QMessageBox.warning(self, "Upload incomplete", f"'{title}': {result.summary}")
+            return
+        self._load()
+        QMessageBox.information(self, "Uploaded", f"'{title}': {result.summary}")
 
     def _delete_selected(self):
         rows = self.table.selectedItems()

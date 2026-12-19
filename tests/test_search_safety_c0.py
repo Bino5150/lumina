@@ -360,8 +360,11 @@ def test_exact_readback_accepts_the_full_positive_sqlite_id_range(db):
     assert result[0]['content'] == 'maximum ID source'
 
 
-def test_kb_storage_truncation_remains_separate(db):
-    knowledge.save_knowledge('separate','x'*4000+'trailing-canary')
+def test_kb_oversize_save_is_refused_without_a_partial_searchable_record(db):
+    # F2 replaces the old assertion that silently losing the suffix was expected.
+    result = knowledge.save_knowledge('separate','x'*4000+'trailing-canary')
+    assert result.startswith('[Tool error:') and 'Nothing was written' in result
     with sqlite3.connect(db) as c:
-        text, = c.execute('SELECT content FROM knowledge WHERE category=?',('separate',)).fetchone()
-    assert len(text) == 4000 and 'trailing-canary' not in text
+        count, = c.execute('SELECT count(*) FROM knowledge WHERE category=?',('separate',)).fetchone()
+    assert count == 0
+    assert 'No knowledge found' in knowledge.search_knowledge('trailing-canary')

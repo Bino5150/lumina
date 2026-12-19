@@ -133,7 +133,7 @@ separate from Browser Companion below — neither falls back to the other.
 
 | Tool | Purpose |
 |---|---|
-| `save_knowledge` | Save a reference entry. |
+| `save_knowledge` | Save non-whitespace reference text in full, up to 4,000 Python Unicode characters; otherwise refuse before writing. Success reports stable ID, exact saved character/UTF-8 byte counts and storage completeness. Split larger text into separate entries or use the Knowledge Base UI. Insert-only: retries can create duplicates. |
 | `search_knowledge` | Literal title/content search, category narrowing, at most ten bounded excerpts with IDs for `read_knowledge`. |
 | `list_knowledge` | List entries by category. |
 | `read_knowledge` | Read one entry in full. |

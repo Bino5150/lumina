@@ -363,6 +363,30 @@ you and Lumina can save documents, notes, and datasets here
 FTS5. Permanently stored — unlike "chat with your document" in the chat
 window itself, it's there when you come back to it later.
 
+`save_knowledge` saves the supplied text in full or refuses it before writing.
+Each call accepts non-whitespace content up to 4,000 Python Unicode characters
+(code points, not bytes or tokens). Success reports the stable entry ID, exact
+saved character and UTF-8 byte counts, and `complete=true` for storage. Use
+`read_knowledge(entry_id)` for readback. Empty, invalid or oversized text produces
+an explicit tool error; no partial entry is inserted. Split longer references
+into separate entries, or use the Knowledge Base UI, which splits text over
+2,000 characters into 1,800-character records. Readback presentation remains
+subject to the session's tool-output limit.
+
+Each UI chunk is a separate save. The UI stops at the first refused or
+unconfirmed chunk, reports confirmed saved IDs and failed/unattempted counts,
+and never retries automatically. Earlier confirmed entries remain saved;
+an unconfirmed chunk may already exist. On an incomplete editor save, your
+text stays in the editor. Uploads display success only after every chunk is
+confirmed; an empty or whitespace-only chunk is reported as a failure rather
+than silently skipped. Check the reported IDs before retrying to avoid duplicates.
+
+Saves are insert-only: repeating a successful call creates another entry, and
+there is no exactly-once retry guarantee. If a database error leaves a save
+unconfirmed, inspect the existing entries before retrying. Existing rows,
+including larger imported entries, remain readable; this change neither repairs
+nor infers historical truncation and does not rewrite stored material.
+
 A small set of entries under the reserved category `lumina-self-knowledge`
 ships with the app and seeds itself into a fresh install automatically —
 concise, factual notes about Lumina's own architecture (MemPalace, Halls,
