@@ -331,9 +331,9 @@ def test_official_entries_get_ordinary_tool_output_provenance(kb_env):
     assert result, "expected the pack's own authority-boundary entry to be findable"
 
     cm = ContextManager()
-    cm.add_tool_result(tool_call_id="tc1", name="search_knowledge", result=result)
+    projection = cm.add_tool_result(tool_call_id="tc1", name="search_knowledge", result=result)
     tagged = cm.history[-1]["content"]
-    assert tagged.startswith("[TOOL_OUTPUT")
+    assert tagged.removeprefix(projection.envelope).startswith("[TOOL_OUTPUT")
     assert cm.history[-1]["role"] == "tool"
 
 

@@ -1065,9 +1065,9 @@ def test_failure_excerpt_with_injection_text_stays_untrusted_data(monkeypatch):
 
     ctx = ContextManager(owner=True)
     ctx.add_user("please run the tests")
-    ctx.add_tool_result("tool-call-1", "run_tests", rendered)
+    projection = ctx.add_tool_result("tool-call-1", "run_tests", rendered)
     wrapped = ctx.history[-1]["content"]
-    assert wrapped.startswith("[TOOL_OUTPUT")
+    assert wrapped.removeprefix(projection.envelope).startswith("[TOOL_OUTPUT")
     assert injection in wrapped
     assert ctx._untrusted_content_seen is True
     # No secondary tool call is ever dispatched by merely rendering/storing

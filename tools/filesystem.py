@@ -4,6 +4,9 @@ Filesystem Tools — read, write, list, search files.
 
 import os
 import fnmatch
+import config
+from core.tool_result_projection import body_budget
+from core.tool_file_paging import fit_file_page, UNAVAILABLE_PAGE
 
 from core.project_context import resolve_project_path
 
@@ -22,22 +25,22 @@ def register_filesystem_tools(registry, project_state=None):
             return f"[Error: file not found: {path}]"
         if not os.path.isfile(path):
             return f"[Error: not a file: {path}]"
-        size = os.path.getsize(path)
+        if type(start) is not int or start < 0 or type(max_bytes) is not int or max_bytes <= 0:
+            return "[Error: start must be a nonnegative byte offset and max_bytes a positive byte count.]"
+        budget = body_budget(config.TOOL_RESULT_MAX_CHARS)
+        if budget == 0:
+            return UNAVAILABLE_PAGE
         try:
-            # Binary read + manual decode -- text mode's universal-newline
-            # translation would silently normalize CRLF to LF, which would
-            # make text copied from here into edit_file's old_text no
-            # longer match the file's actual on-disk bytes. errors="replace"
-            # is fine here: this is a read/display path, not a mutation
-            # path, and an arbitrary byte offset can legitimately land
-            # mid-codepoint since start/max_bytes are byte, not char, units.
+            # Never read more than a display page can consume. UTF-8 uses
+            # at most four bytes per character; allow a decoder lookahead.
             with open(path, 'rb') as f:
+                size = os.fstat(f.fileno()).st_size
                 f.seek(start)
-                chunk = f.read(max_bytes)
-            content = chunk.decode('utf-8', errors='replace')
-            truncated = (start + max_bytes) < size
-            header = f"[file: {path} | {size} bytes total | reading from byte {start}{' | more remaining' if truncated else ' | end of file'}]\n"
-            return header + content
+                chunk = f.read(min(max_bytes, 4 * budget + 4))
+            return fit_file_page(
+                path, size, start, chunk, budget,
+                requested_end=len(chunk) == max_bytes,
+            )
         except Exception as e:
             return f"[Error reading {path}: {e}]"
 
@@ -112,13 +115,13 @@ def register_filesystem_tools(registry, project_state=None):
     registry.register(
             name="read_file",
             fn=read_file,
-            description="Read a file and return its contents. For large files, use start offset to page through. The header tells you total file size and whether more remains.",
+            description="Read a bounded file page. start/max_bytes are bytes. Use the returned next_byte as start for continuation; delivered_bytes and EOF describe the actual displayed page. UTF-8 replacement decoding preserves CRLF.",
             parameters={
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "File path to read. Supports ~ expansion."},
-                    "start": {"type": "integer", "description": "Byte offset to start reading from. Default 0. Use to page through large files."},
-                    "max_bytes": {"type": "integer", "description": "Max bytes to read. Default 32000."}
+                    "start": {"type": "integer", "description": "Nonnegative byte offset. Default 0; use the previous page next_byte."},
+                    "max_bytes": {"type": "integer", "description": "Positive maximum bytes to read. Default 32000; the displayed page also fits the live character budget."}
                 },
                 "required": ["path"]
             }

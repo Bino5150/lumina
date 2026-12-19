@@ -32,6 +32,7 @@ from core.backend_identity import (
 )
 from core.backends.base import BackendStreamTelemetry, TerminationStatus, ToolChoiceMode
 from core.backends.loader import get_llm_backend
+from core.tool_result_projection import prepare_tool_result
 from core.context import ContextManager, estimate_tokens
 from core.redaction import redact_secret_shapes
 from core.project_context import ProjectContext, ProjectContextState
@@ -4441,7 +4442,8 @@ class LuminaAgent:
 
                 if "web_search" in tools_used_this_turn and name in CHAIN_BLOCKED_AFTER_SEARCH:
                     result = "[Skipped: summarize from search results already provided.]"
-                    self.ctx.add_tool_result(tool_id, name, result)
+                    prepared = prepare_tool_result(tool_id, name, result, config.TOOL_RESULT_MAX_CHARS)
+                    self.ctx.add_tool_result(tool_id, name, prepared)
                     progress = progress_ledger.observe(name, args, result, success=True)
                     _fr_machine(self, "tool.call", turn_id=turn_id, chat_id=chat_id,
                                 fields=_tool_call_fields(tool_batch_ordinal, index, name, args))
@@ -4450,6 +4452,7 @@ class LuminaAgent:
                                         "tool_name": name, "success": True, "skipped": True,
                                         "duration_s": 0.0,
                                         "result_summary": flight_recorder.bounded_repr(result),
+                                        **prepared.projection.recorder_fields(),
                                         **_progress_fields(progress)})
                     if _cancel_requested(cancel_event):
                         _close_cancelled_tool_calls(self, tool_calls[index + 1:])
@@ -4516,16 +4519,18 @@ class LuminaAgent:
                         name, _tool_tier, result, _tool_success,
                         receipt_verified=name in CHROME_COMPANION_ACTION_TOOL_NAMES and _tool_success)))
                 progress = progress_ledger.observe(name, args, result, success=_tool_success)
+                prepared = prepare_tool_result(tool_id, name, result, config.TOOL_RESULT_MAX_CHARS)
                 _fr_machine(self, "tool.result", turn_id=turn_id, chat_id=chat_id,
                             severity="info" if _tool_success else "warning",
                             fields={"batch_ordinal": tool_batch_ordinal, "call_ordinal": index,
                                     "tool_name": name, "success": _tool_success, "skipped": False,
                                     "duration_s": _tool_duration,
                                     "result_summary": _tool_result_summary(name, result),
+                                    **prepared.projection.recorder_fields(),
                                     **_progress_fields(progress)})
                 self.on_tool_result(name, result)
                 tools_used_this_turn.add(name)
-                self.ctx.add_tool_result(tool_id, name, result)
+                self.ctx.add_tool_result(tool_id, name, prepared)
                 self._session_tool_calls += 1
                 
                 if _cancel_requested(cancel_event):

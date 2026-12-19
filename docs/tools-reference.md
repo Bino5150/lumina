@@ -17,6 +17,41 @@ default, enabled via `SUBAGENTS_ENABLED`/`BACKGROUND_TASKS_ENABLED`;
 **paired-only** = only registers if Browser Companion is installed and
 paired for this data directory.
 
+## Result delivery and execution evidence
+
+Tool results have a runtime-generated delivery envelope before the untrusted
+TOOL_OUTPUT body. `delivery=complete` means the entire string reaching that
+context boundary was kept; `source=unknown` means the producer may already
+have limited its output. Neither status proves that an action succeeded.
+Partial results report original, delivered and omitted Python-character counts.
+Omitted text can change the conclusion. Oversize structured results and
+success-shaped critical receipts are withheld whole; failure-first text keeps
+its failure prefix when that prefix fits. An impossibly small budget makes
+receipt evidence unavailable. Never automatically repeat a consequential call
+because its output was partial or withheld.
+
+TOOL_RESULT_MAX_CHARS remains a **body** character cap. The provenance wrapper
+and deterministic envelope are additional context content; complete envelopes
+add 54 characters, partial envelopes at most 512. Existing producer cursors,
+markers and fitting bodies remain intact. There is no general saved-result
+archive or new readback reference. An underlying file, process buffer or
+producer artifact may remain independently readable under its existing rules.
+
+`run_command` and `run_python` return measured exit status first, or an explicit
+timeout/spawn failure, followed by stdout/stderr with per-stream character
+counts and omissions. The streams share the available body budget; long stdout
+cannot hide the measured failure status at normal budgets. Status is evidence
+for the reader; this does not replace the agent's existing outcome classifier.
+
+`read_file` uses byte offsets and positive byte limits. Its header reports the
+actual delivered_bytes and next_byte after fitting the header and decoded text.
+Continue with the returned next_byte as start. EOF describes the bytes actually
+delivered, not just those initially read. A page with insufficient room reports
+no progress. UTF-8 replacement decoding preserves CRLF; malformed bytes and
+explicit mid-codepoint request boundaries may display replacement characters.
+Internally selected page boundaries avoid splitting valid codepoints. Reads
+between pages are not a file snapshot and can observe intervening changes.
+
 ## Coding, Git & Review
 
 | Tool | Purpose |

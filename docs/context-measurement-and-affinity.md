@@ -76,6 +76,25 @@ include selected numeric/categorical context measurements; private identifiers,
 component structures and request fingerprints are omitted. See
 [Support diagnostics](troubleshooting.md#diagnosing-a-bad-run).
 
+## Tool-result presentation counts
+
+Local `tool.result` events add original_chars, delivered_chars, delivery and
+source from the runtime's measured projection before sanitization. Counts use
+Python characters of the string reaching the context-append boundary, exclude
+wrapper/envelope characters, and include Chrome results without their content.
+Delivery is complete or partial; source stays unknown because a string result
+cannot attest that the producer returned its whole source. A complete storage
+receipt, a complete delivered string and a successful action are separate facts.
+
+The four validated fields survive an oversized-event fallback; absent or invalid
+measurements remain unavailable. Existing Chrome content exclusions and other
+result-summary/redaction policies remain in place. These additions create no raw
+result archive or evidence reference, and do not expand support-export allowlists.
+Later trimming, checkpoint packing, image stripping and provider conversions are
+separate stages: these counts are not provider-received bytes or tokens. The
+context estimate includes the actual rendered wrapper and envelope; native usage
+continues to use its own units and availability rules.
+
 ## OpenRouter routing hints
 
 Session affinity is **OFF by default**, independently of Palace rendering and

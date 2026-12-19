@@ -439,3 +439,52 @@ def test_real_luminaagent_construction_gets_a_working_recorder(tmp_path, monkeyp
                          flight_recorder_instance=fr)
     assert agent.flight_recorder is fr
     assert agent.flight_recorder.enabled is True
+
+
+# F1A: counts join the actual dispatch, including its non-executed skip row.
+def test_projection_counts_match_dispatch_and_search_skipped_result(tmp_path, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "TOOL_RESULT_MAX_CHARS", 200)
+    llm = _ScriptedLLM([
+        {"tool_calls": [_tc("web_search", "c1"), _tc("get_website", "c2")]},
+        {"content": "", "termination": TerminationStatus.COMPLETE},
+        {"tool_calls": [_tc(FINISH_TOOL_WORK_NAME)]},
+    ])
+    raw = "x"*500
+    fake = _fake_agent(llm, tmp_path, tool_result=raw)
+    executed, ui = [], []
+    fake.registry.call = lambda name, args: (executed.append(name), raw)[1]
+    fake.on_tool_result = lambda name, result: ui.append((name, result))
+    LuminaAgent.chat(fake, "search once")
+    fields = [json.loads(e["fields_json"]) for e in _events(fake) if e["event_type"] == "tool.result"]
+    assert len(fields) == 2 and executed == ["web_search"]
+    assert ui == [("web_search", raw)]
+    assert (fields[0]["original_chars"], fields[0]["delivered_chars"], fields[0]["delivery"]) == (500, 200, "partial")
+    skipped = "[Skipped: summarize from search results already provided.]"
+    assert fields[1]["skipped"] is True
+    assert (fields[1]["original_chars"], fields[1]["delivered_chars"], fields[1]["delivery"]) == (len(skipped), len(skipped), "complete")
+    assert all(f["source"] == "unknown" and f["success"] is True for f in fields)
+    tool_rows = [m for m in fake.ctx.history if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_rows] == ["c1", "c2"]
+
+
+def test_projection_counts_for_chrome_keep_raw_result_out_of_recorder(tmp_path, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "TOOL_RESULT_MAX_CHARS", 200)
+    raw = json.dumps({"text": "PRIVATE_PAGE_CANARY"*100})
+    llm = _ScriptedLLM([
+        {"tool_calls": [_tc("chrome_extract_visible_text", "c1")]},
+        {"content": "", "termination": TerminationStatus.COMPLETE},
+        {"tool_calls": [_tc(FINISH_TOOL_WORK_NAME)]},
+    ])
+    fake = _fake_agent(llm, tmp_path, tool_result=raw)
+    ui = []
+    fake.on_tool_result = lambda name, result: ui.append(result)
+    LuminaAgent.chat(fake, "read the synthetic page")
+    rows = [e for e in _events(fake) if e["event_type"] == "tool.result"]
+    assert len(rows) == 1
+    fields = json.loads(rows[0]["fields_json"])
+    assert fields["original_chars"] == len(raw) and fields["delivered_chars"] == 0
+    assert fields["delivery"] == "partial" and fields["source"] == "unknown"
+    assert "PRIVATE_PAGE_CANARY" not in rows[0]["fields_json"]
+    assert ui == [raw]

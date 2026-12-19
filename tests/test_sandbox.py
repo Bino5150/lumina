@@ -34,7 +34,8 @@ def test_exception_captured_not_raised(run_python):
 
 def test_no_output_case(run_python):
     result = run_python("x = 1")
-    assert result == "[No output]"
+    assert result.startswith("[exit code: 0]")
+    assert "[No output]" in result
 
 
 def test_timeout_is_actually_enforced(run_python):

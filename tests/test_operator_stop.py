@@ -121,12 +121,20 @@ def test_cancel_during_first_tool_closes_remaining_id_without_running_it(monkeyp
         return f"result:{name}"
 
     fake, ctx = _tool_agent(_TwoToolLLM(), registry_call)
+    ui_results = []
+    fake.on_tool_result = lambda name, result: ui_results.append((name, result))
 
     with pytest.raises(TurnCancelled):
         LuminaAgent.chat(fake, "do both", cancel_event=event)
 
     assert calls == ["one"]
-    assert ("tool_result", "c1", "one", "result:one") in ctx.events
+    assert ui_results == [("one", "result:one")]
+    from core.tool_result_projection import COMPLETE_ENVELOPE, TOOL_OUTPUT_HEADER
+    first_results = [e for e in ctx.events if e[:3] == ("tool_result", "c1", "one")]
+    assert len(first_results) == 1
+    assert first_results[0][3] == COMPLETE_ENVELOPE + TOOL_OUTPUT_HEADER + "result:one"
+    closures = [e[:3] for e in ctx.events if e[0] in {"tool_result", "cancelled_tool"}]
+    assert closures == [("tool_result", "c1", "one"), ("cancelled_tool", "c2", "two")]
     assert ("cancelled_tool", "c2", "two") in ctx.events
     assert not any(e[:3] == ("tool_result", "c2", "two") for e in ctx.events)
 

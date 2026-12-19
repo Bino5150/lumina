@@ -69,8 +69,9 @@ CONTINUITY_COMPILER_NORMAL_OUTPUT_TARGET_BYTES = 4 * 1024
 CONTINUITY_COMPILER_HARD_OUTPUT_CEILING_BYTES = 16 * 1024
 
 # No new per-tool-result truncation constant: ctx.add_tool_result() already
-# bounds every entry to config.TOOL_RESULT_MAX_CHARS at write time, so
-# ephemeral-delta tool_result content arrives pre-capped. This module only
+# bounds the body at write time; its fixed provenance wrapper and bounded
+# F1A envelope are additional measured content, so whole messages can exceed
+# config.TOOL_RESULT_MAX_CHARS. This module only
 # adds ITS OWN further, budget-driven truncation on top when a round does
 # not fit the remaining input-token budget -- see _pack_tool_rounds().
 DURABLE_TAIL_COUNT = 4          # most recent durable rows, from A2's own eligible_rows

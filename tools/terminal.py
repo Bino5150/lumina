@@ -33,6 +33,8 @@ fork-to-exec gap.
 import subprocess
 import os
 import signal
+import config
+from core.tool_stream_rendering import render_execution
 
 from tools.guardrails import check_model_command
 
@@ -101,18 +103,11 @@ def register_terminal_tools(registry, project_state=None):
                 except OSError:   # if the group-kill couldn't reach it for any reason
                     pass
             proc.communicate()
-            return f"[Error: command timed out after {timeout}s — process group killed]"
+            return render_execution("", "", proc.returncode, config.TOOL_RESULT_MAX_CHARS, timeout=timeout)
         except Exception as e:
             return f"[Error: {e}]"
 
-        parts = []
-        if stdout and stdout.strip():
-            parts.append(f"[stdout]\n{stdout.strip()}")
-        if stderr and stderr.strip():
-            parts.append(f"[stderr]\n{stderr.strip()}")
-        if returncode != 0:
-            parts.append(f"[exit code: {returncode}]")
-        return "\n".join(parts) if parts else "[No output]"
+        return render_execution(stdout, stderr, returncode, config.TOOL_RESULT_MAX_CHARS)
 
     registry.register(
         name="run_command",

@@ -205,6 +205,22 @@ def hash_args(args) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def _projection_count_fields(fields):
+    """F1A: preserve only measured, bounded counts through blob overflow."""
+    original = fields.get("original_chars")
+    delivered = fields.get("delivered_chars")
+    delivery = fields.get("delivery")
+    source = fields.get("source")
+    if (type(original) is not int or type(delivered) is not int
+            or not 0 <= delivered <= original <= 9223372036854775807
+            or delivery not in ("complete", "partial")
+            or source not in ("unknown", "complete", "producer_partial")
+            or (delivery == "complete") != (original == delivered)):
+        return {}
+    return {"original_chars": original, "delivered_chars": delivered,
+            "delivery": delivery, "source": source}
+
+
 def bounded_repr(value, limit: int = MAX_FIELD_STRING_CHARS) -> str:
     """Redacted, length-bounded str() of an arbitrary value -- the
     "bounded/redacted args representation" the mission asks tool.call to
@@ -302,8 +318,15 @@ class FlightRecorder:
             clean_fields = _sanitize_fields(fields or {})
             blob = json.dumps(clean_fields, default=str)
             if len(blob.encode("utf-8")) > MAX_FIELDS_JSON_BYTES:
+                measured = _projection_count_fields(clean_fields) if event_type == "tool.result" else {}
                 clean_fields = {"_truncated": True, "_original_keys": sorted(clean_fields.keys())}
+                clean_fields.update(measured)
                 blob = json.dumps(clean_fields)
+                if event_type == "tool.result" and len(blob.encode("utf-8")) > MAX_FIELDS_JSON_BYTES:
+                    clean_fields = {"_truncated": True,
+                                    "_original_key_count": len(clean_fields["_original_keys"]),
+                                    **measured}
+                    blob = json.dumps(clean_fields)
             ts = time.time()
             expires_at = ts + (ERROR_RETENTION_SECONDS if severity in ("warning", "error") else FULL_RETENTION_SECONDS)
             if turn_id is not None and turn_id in self._retained_turns:

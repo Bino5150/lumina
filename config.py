@@ -164,6 +164,11 @@ MEMORY_INJECT_LIMIT   = _backend_ctx.get("memory_inject_limit", _ctx_default["me
 # a 16k-context local model. Used to be a flat literal in the "Agent
 # behavior" section below; moved up here so it resolves off the same
 # _backend_ctx/_ctx_default lookup while both are still in scope.
+# Body cap in Python characters, not a whole-message or token limit. The
+# 277-character TOOL_OUTPUT provenance wrapper and a deterministic envelope
+# (54 characters for complete results, at most 512 for partial results) are
+# additional content counted by the context estimator. Invalid/negative
+# values give a zero body budget; receipt evidence may then be unavailable.
 TOOL_RESULT_MAX_CHARS = _backend_ctx.get("tool_result_max_chars", _ctx_default["tool_result_max_chars"])
 
 # Not per-backend — tool-call depth and response length are agent-behavior

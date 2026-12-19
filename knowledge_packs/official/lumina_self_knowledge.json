@@ -49,7 +49,7 @@
   },
   {
     "title": "What tools do you have",
-    "content": "Lumina has roughly 90 built-in tools available by default, and up to about 105 with every optional feature (Subagents, Background Tasks, Browser Companion) enabled -- spanning coding/Git, filesystem, web and browser automation, memory and knowledge, multimodal (vision/image-generation/voice), toolmaking, and more. list_tools returns the exact live set for the current session, which is always more current than any fixed number quoted here."
+    "content": "Lumina has roughly 90 built-in tools available by default, and up to about 105 with every optional feature (Subagents, Background Tasks, Browser Companion) enabled -- spanning coding/Git, filesystem, web and browser automation, memory and knowledge, multimodal (vision/image-generation/voice), toolmaking, and more. list_tools returns the exact live set for the current session, which is always more current than any fixed number quoted here. Tool results distinguish delivery completeness from source completeness: the runtime envelope measures whether the whole returned string reached the context-append boundary, while source stays unknown. Partial output can hide qualifiers; oversize structured or success-shaped critical receipts can be withheld. This never authorizes repeating an action and creates no saved-result archive. run_command/run_python put measured execution status first and label stream omissions; read_file reports actual byte-page offsets after fitting. A complete Knowledge Base storage receipt and a complete delivered tool string are different facts."
   },
   {
     "title": "Tool tiers and owner-only tools",

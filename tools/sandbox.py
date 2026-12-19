@@ -46,6 +46,7 @@ import signal
 import shlex
 import tempfile
 import config
+from core.tool_stream_rendering import render_execution
 
 SANDBOX_CWD = os.path.join(config.BASE_DIR, "memory", "sandbox_tmp")
 DEFAULT_TIMEOUT = 10
@@ -82,6 +83,8 @@ def register_sandbox_tools(registry):
 
         script_path = None
         proc = None
+        timed_out = False
+        execution_error = None
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".py", dir=SANDBOX_CWD, delete=False
@@ -116,6 +119,7 @@ def register_sandbox_tools(registry):
             )
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
+            timed_out = True
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except OSError:
@@ -126,9 +130,9 @@ def register_sandbox_tools(registry):
                 except OSError:   # if the group-kill couldn't reach it for any reason
                     pass
             stdout, stderr = proc.communicate()
-            stderr = (stderr or "") + f"\n[Execution timed out after {timeout}s — process killed]"
         except Exception as e:
-            stdout, stderr = "", f"[Sandbox error: {e}]"
+            stdout, stderr = "", ""
+            execution_error = str(e)
         finally:
             if script_path:
                 try:
@@ -136,14 +140,11 @@ def register_sandbox_tools(registry):
                 except OSError:
                     pass
 
-        parts = []
-        if stdout:
-            parts.append(f"[stdout]\n{stdout}")
-        if stderr:
-            parts.append(f"[stderr]\n{stderr}")
-        if not parts:
-            return "[No output]"
-        return "\n".join(parts)
+        return render_execution(
+            stdout, stderr, proc.returncode if proc is not None else None,
+            config.TOOL_RESULT_MAX_CHARS,
+            timeout=timeout if timed_out else None, error=execution_error,
+        )
 
     registry.register(
         name="run_python",

@@ -7,6 +7,7 @@ import importlib
 import traceback
 from typing import Callable, Optional
 
+from core.tool_result_projection import stringify_tool_result
 from core import emergency_stop
 from core import suspension, suspension_runtime
 from chrome_companion.site_actions.model import ContractError
@@ -112,7 +113,7 @@ class ToolRegistry:
             return f"[Tool '{name}' blocked: {refused.text}]"
         try:
             result = self._tools[name]["fn"](**args)
-            return str(result) if result is not None else "[No result]"
+            return stringify_tool_result(result)
         except TypeError as e:
             return f"[Tool error: bad arguments for '{name}': {e}]"
         except Exception as e:
