@@ -24,6 +24,37 @@ import config
 QUEUE_PATH = os.path.join(config.DATA_DIR, "memory", "pending_actions.json")
 AUDIT_LOG_PATH = os.path.join(config.DATA_DIR, "memory", "pending_actions_audit.log")
 
+# CHAT-LIFECYCLE-GUARDS-01. Approving one of these kinds mutates the LIVE conversation context while a main
+# turn may be running. reset_chat -> agent.ctx.clear() REASSIGNS ctx.history (core/context.py), so the worker's
+# next history.append() would land in the new list: the D4/A5D race LuminaWindow._chat_switch_admitted()
+# already closes for new/clear/load chat. edit_prompt is deliberately NOT here: update_system_prompt() is a
+# single string assignment (no list reassignment, no lost write, no wrong-chat landing) that takes effect on
+# the next provider round, so it is a different, owner-approved behaviour change, not this race. Widening the
+# guard to it is a one-token edit of this set. delete_knowledge / delete_memory / palace promotion never touch
+# the live context.
+LIVE_CONTEXT_ACTIONS = frozenset({"reset_chat"})
+
+TURN_RUNNING_REFUSAL = (
+    "[Refused: this staged action changes the live conversation and cannot be applied while the main turn "
+    "is still running. It stays staged; stop the turn (/stop) or wait for it to finish, then approve it again.]"
+)
+
+
+def live_context_refusal(kind: str, turn_running):
+    """The refusal text when approving `kind` is unsafe right now, else None.
+
+    `turn_running` is the owning window's one definition of "a main turn is running" (a zero-argument
+    callable), injected because this module has no window and the agent carries no such fact. None means the
+    caller supplied none (legacy callers, stand-ins): not enforced. If the callable cannot answer it is
+    treated as RUNNING: fail closed, as _chat_switch_admitted() requires."""
+    if kind not in LIVE_CONTEXT_ACTIONS or turn_running is None:
+        return None
+    try:
+        running = bool(turn_running())
+    except Exception:
+        running = True
+    return TURN_RUNNING_REFUSAL if running else None
+
 
 def _load_queue() -> dict:
     if not os.path.exists(QUEUE_PATH):
@@ -147,8 +178,11 @@ def _complete_palace_promotion(action_id: str, receipt: dict) -> str:
             f"L{receipt.get('to_layer')} (receipt {str(receipt.get('approval_id'))[:8]}).")
 
 
-def _apply_action(action_id: str, agent) -> str:
-    """THE gate. Not registered as an agent tool on purpose."""
+def _apply_action(action_id: str, agent, turn_running=None) -> str:
+    """THE gate. Not registered as an agent tool on purpose.
+
+    turn_running: see live_context_refusal(). The live-context guard is checked HERE, at the mutation, not only
+    at the Settings button: the confirmation dialog is a nested event loop in which a turn can start."""
     queue = _load_queue()
     if action_id not in queue:
         return f"[Error: no pending action '{action_id}'.]"
@@ -167,6 +201,12 @@ def _apply_action(action_id: str, agent) -> str:
 
     if kind not in ("edit_prompt", "reset_chat", "delete_knowledge", "delete_memory"):
         return f"[Error: unknown action kind '{kind}'.]"
+
+    # CHAT-LIFECYCLE-GUARDS-01: refused while a main turn is running; the entry stays staged (not consumed).
+    refusal = live_context_refusal(kind, turn_running)
+    if refusal is not None:
+        _append_audit("refused", action_id, kind, payload, reason="turn_running")
+        return refusal
 
     # AGENT-RUNAWAY-SUSPEND-01 C1 stopgap: refused while a runaway suspension
     # is active or can't be verified, checked here at the mutation rather

@@ -29,10 +29,12 @@ class SettingsPanel(QWidget):
     wire_autonomy_toggle_changed = Signal(bool)
     wire_prime_toggle_changed = Signal(bool)
     wire_view_selected = Signal(bool)
-    def __init__(self, agent, colors: dict, parent=None):
+    def __init__(self, agent, colors: dict, parent=None, turn_running=None):
         super().__init__(parent)
         self.agent = agent
         self.colors = colors
+        # CHAT-LIFECYCLE-GUARDS-01: the window's "a main turn is running" predicate, handed to the Tools tab.
+        self.turn_running = turn_running
         self._build()
 
     def _build(self):
@@ -99,7 +101,7 @@ class SettingsPanel(QWidget):
         tabs.addTab(MemoryTab(self.agent, c),       "🧠  Memory")
         tabs.addTab(KnowledgeTab(self.agent, c),    "📚  Knowledge")
         tabs.addTab(SkillsTab(self.agent, c),       "🧩  Skills")
-        tabs.addTab(ToolsTab(self.agent, c),        "🔧  Tools")
+        tabs.addTab(ToolsTab(self.agent, c, turn_running=self.turn_running), "🔧  Tools")
         tabs.addTab(ScheduledTasksTab(self.agent, c), "🗓  Scheduled Tasks")
         tabs.addTab(self.multimodal_tab,            "🖼  Multimodal")
         self.tts_tab.backend_changed.connect(self.personas_tab.refresh_voices)

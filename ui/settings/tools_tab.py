@@ -17,10 +17,13 @@ from ._widgets import _sec, _lbl, _btn, _spin, _table, _combo, _scroll_wrap, But
 # ── Tab: Tools ─────────────────────────────────────────────────────────────────
 
 class ToolsTab(QWidget):
-    def __init__(self, agent, c: dict, parent=None):
+    def __init__(self, agent, c: dict, parent=None, turn_running=None):
         super().__init__(parent)
         self.agent = agent
         self.c = c
+        # CHAT-LIFECYCLE-GUARDS-01: the owning window's one "a main turn is running" predicate (None: not
+        # enforced, e.g. stand-alone construction in tests). SettingsPanel has no window reference.
+        self._turn_running = turn_running
         self._prefs = persistence.load()
         self._current_profile_path = None
         self._pending_names = []
@@ -446,10 +449,16 @@ class ToolsTab(QWidget):
         aid = self._selected_pending_action_id()
         if not aid:
             return
-        from tools.pending_actions import _load_queue, PALACE_PROMOTE
+        from tools.pending_actions import _load_queue, PALACE_PROMOTE, live_context_refusal
         entry = _load_queue().get(aid, {})
         if entry.get("kind") == PALACE_PROMOTE:
             self._review_palace_promotion(aid, entry)
+            return
+        # CHAT-LIFECYCLE-GUARDS-01: do not ask the owner to approve what the gate will refuse. The authoritative
+        # check is inside _apply_action below (the dialog is a nested event loop in which a turn can start).
+        refusal = live_context_refusal(entry.get("kind"), self._turn_running)
+        if refusal is not None:
+            self.pending_actions_status_lbl.setText(refusal)
             return
         reply = QMessageBox.question(
             self, "Approve Action",
@@ -462,7 +471,7 @@ class ToolsTab(QWidget):
         if reply != QMessageBox.Yes:
             return
         from tools.pending_actions import _apply_action
-        result = _apply_action(aid, self.agent)
+        result = _apply_action(aid, self.agent, turn_running=self._turn_running)
         self.pending_actions_status_lbl.setText(result)
         self._load_pending_actions(preserve_status=True)
 

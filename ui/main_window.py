@@ -665,6 +665,16 @@ def wire_admission_note() -> str:
     return " · ".join(parts)
 
 
+def _main_turn_running(window) -> bool:
+    """CHAT-LIFECYCLE-GUARDS-01: the ONE definition of "a main turn is running" for UI-side guards.
+
+    A Wire Prime execution assigns its AgentWorker to window.worker (ui/wire_prime_execution.py), so this
+    covers Prime turns too. A module-level function of any object with a .worker keeps the A5I tests, which
+    bind the real _chat_switch_admitted() onto a bare fake, working unchanged."""
+    worker = window.worker
+    return worker is not None and worker.isRunning()
+
+
 class LuminaWindow(QMainWindow):
     def __init__(self, agent, stt=None):
         super().__init__()
@@ -1203,7 +1213,7 @@ class LuminaWindow(QMainWindow):
                 self.agent, "_persona_speech_suppressed", False
             ),
         )
-        self.settings_panel = SettingsPanel(self.agent, COLORS)
+        self.settings_panel = SettingsPanel(self.agent, COLORS, turn_running=lambda: _main_turn_running(self))
         self.settings_panel.setVisible(False)
         self.settings_panel.persona_applied.connect(self._on_persona_applied)
         self.settings_panel.backend_connection_changed.connect(
@@ -1519,7 +1529,7 @@ class LuminaWindow(QMainWindow):
         "in progress"); this closes the direction that was actually open.
         Must fail closed for a programmatic caller too, not merely disable
         a Qt widget -- checked here, inside the method itself, every time."""
-        if self.worker is not None and self.worker.isRunning():
+        if _main_turn_running(self):
             self.chat_widget.add_operator_message(
                 "Cannot switch, start, or clear a chat while the main turn is "
                 "still running. Use /status or /stop, then try again."
@@ -1666,10 +1676,25 @@ class LuminaWindow(QMainWindow):
     def _delete_chat(self):
         if not self._current_chat_id:
             return
+        # CHAT-LIFECYCLE-GUARDS-01: the same fail-closed admission as _new_chat/_clear_chat/_load_chat. It used
+        # to delete under a live worker, then the guarded _new_chat() refused, leaving _current_chat_id on a
+        # deleted chat. Checked BEFORE the confirmation so the owner is never asked to approve a refusal.
+        if not self._chat_switch_admitted():
+            return
+        chat_id = self._current_chat_id
         reply = QMessageBox.question(self, "Delete Chat", "Delete this chat permanently?",
                                      QMessageBox.Yes | QMessageBox.No)
         if reply == QMessageBox.Yes:
-            delete_chat(self._current_chat_id)
+            # question() spins a nested event loop: a turn (Wire Prime launch, Telegram drain, ...) can start,
+            # or the active chat can change, while it is open. Re-validate immediately before the destructive
+            # call, and never delete a chat the owner did not confirm.
+            if not self._chat_switch_admitted():
+                return
+            if self._current_chat_id != chat_id:
+                self.chat_widget.add_operator_message(
+                    "Delete cancelled: the active chat changed while the confirmation was open.")
+                return
+            delete_chat(chat_id)
             self._new_chat()
             
     def _auto_name_chat(self, chat_id: int, user_msg: str, assistant_msg: str):
